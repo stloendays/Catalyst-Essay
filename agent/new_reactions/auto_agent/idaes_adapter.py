@@ -55,7 +55,107 @@ def run(case: dict) -> dict:
         return dict(ok=False,error=f'{type(exc).__name__}: {exc}')
 
 
-def reference_case(model_module_or_reference_out):
+COMPOSITION_KEEPING = {'compressor', 'heat_exchanger', 'pump', 'furnace'}
+
+
+def infer_inlets(ref, flowsheet, basis=None):
+    """A15: inlet states derived by the program from the submitted flowsheet streams and the model's own unit fields, so
+    the IDAES check no longer depends on the agent writing every inlet (ch4_v36_t14: 8 of 12 units skipped for a missing
+    feed). Rules, all generic by unit type:
+      - boundary feed stream of one species: composition from that species, T and P from basis.feeds; the flow is the
+        receiving unit's kmol_per_t when given;
+      - reactor: outlet streams carry outlet_kmol_per_t at T_K, P_bar; its inlet stream carries inlet_kmol_per_t at P_bar;
+      - compressor, pump, furnace and single-inlet heat exchanger keep the composition; outlet T from T_out_K or
+        T_process_out_K, outlet P from P_out_bar, else the inlet P; a two-stream exchanger keeps each side's
+        composition and pressure (sides paired by species set), its outlet temperatures stay unknown;
+      - separation units: outlet compositions from the model's outlets list (matched by name, else by flowsheet order).
+    A stream whose composition, T or P cannot be derived this way stays unknown and the unit is skipped as before.
+    Returns {unit name: {"feed": {species: kmol/t}, "T_in_K": .., "P_in_bar": .., "inferred_from": stream name}}."""
+    physics = ref.get('physics', {})
+    units = {u.get('name'): u for u in physics.get('units', [])}
+    reactor = physics.get('reactor', {})
+    streams = flowsheet.get('streams', []) if flowsheet else []
+    feeds = (basis or {}).get('feeds', {}) or {}
+    val = lambda x: x.get('value') if isinstance(x, dict) else x
+    state = {}                                    # stream name -> dict(comp, T, P)
+    by_to = {}
+    for st in streams:
+        by_to.setdefault(st.get('to'), []).append(st)
+
+    def outs(name):
+        return [st for st in streams if st.get('from') == name]
+    for st in streams:                            # boundary feeds
+        sp = st.get('species') or []
+        if st.get('from') == 'boundary' and len(sp) == 1 and sp[0] in feeds:
+            f = feeds[sp[0]] or {}
+            u = units.get(st.get('to'), {})
+            state[st['name']] = dict(comp={sp[0]: u['kmol_per_t']} if 'kmol_per_t' in u else None,
+                                     T=val(f.get('T_K')), P=val(f.get('P_bar')))
+    for name, u in units.items():                 # reactor and separation outlets
+        if u.get('type') == 'reactor':
+            r = dict(reactor, **u)
+            for st in outs(name):
+                if r.get('outlet_kmol_per_t'):
+                    state[st['name']] = dict(comp=r['outlet_kmol_per_t'], T=r.get('T_K'), P=r.get('P_bar'))
+            for st in by_to.get(name, []):
+                if r.get('inlet_kmol_per_t'):
+                    state.setdefault(st['name'], dict(comp=r['inlet_kmol_per_t'], T=None, P=r.get('P_bar')))
+        elif u.get('type') == 'separation' and isinstance(u.get('outlets'), list):
+            o = outs(name)
+            for k, so in enumerate(u['outlets']):
+                if not isinstance(so, dict) or 'kmol_per_t' not in so or 'mol_frac' not in so:
+                    continue
+                st = next((x for x in o if x['name'] == so.get('name')),
+                          o[k] if k < len(o) and len(o) == len(u['outlets']) else None)
+                if st:
+                    pressures = u.get('outlet_pressures') if isinstance(u.get('outlet_pressures'), dict) else {}
+                    state[st['name']] = dict(comp={s: y * so['kmol_per_t'] for s, y in so['mol_frac'].items()},
+                                             T=so.get('T_K'), P=so.get('P_bar', pressures.get(st['name'])))
+    for _ in range(len(streams) + 1):             # propagate through composition-keeping units
+        changed = False
+        for name, u in units.items():
+            ins = by_to.get(name, [])
+            if u.get('type') == 'heat_exchanger' and len(ins) == 2 and len(outs(name)) == 2:
+                # two-stream exchanger: each side keeps its composition (paired by species set); side T unknown
+                for st_in in ins:
+                    match = [o for o in outs(name) if set(o.get('species') or []) == set(st_in.get('species') or [])]
+                    if st_in['name'] in state and len(match) == 1 and match[0]['name'] not in state:
+                        state[match[0]['name']] = dict(comp=state[st_in['name']]['comp'], T=None, P=state[st_in['name']]['P'])
+                        changed = True
+                continue
+            if u.get('type') not in COMPOSITION_KEEPING or len(ins) != 1 or ins[0]['name'] not in state:
+                continue
+            s_in = state[ins[0]['name']]
+            for st in outs(name):
+                if st.get('to') == 'boundary' and set(st.get('species') or []) != set(s_in['comp'] or {}):
+                    continue                      # a side stream such as exported steam
+                new = dict(comp=s_in['comp'], T=u.get('T_out_K', u.get('T_process_out_K')),
+                           P=u.get('P_out_bar', s_in['P']))
+                old = state.get(st['name'])
+                merged = new if old is None else {k: old.get(k) if old.get(k) is not None else new[k] for k in new}
+                if merged != old:
+                    state[st['name']] = merged
+                    changed = True
+        if not changed:
+            break
+    result = {}
+    for name, u in units.items():
+        ins = by_to.get(name, [])
+        if len(ins) != 1 or ins[0]['name'] not in state:
+            continue
+        s_in = state[ins[0]['name']]
+        entry = dict(inferred_from=ins[0]['name'])
+        if s_in['comp']:
+            entry['feed'] = dict(s_in['comp'])
+        if s_in['T'] is not None:
+            entry['T_in_K'] = s_in['T']
+        if s_in['P'] is not None:
+            entry['P_in_bar'] = s_in['P']
+        result[name] = entry
+    return result
+
+
+def reference_case(model_module_or_reference_out, flowsheet=None, basis=None):
     """Map explicit physics-unit states; never invent missing composition or state.
 
     Units may declare idaes_case with one of SUPPORTED types and feed/T/P;
@@ -65,14 +165,22 @@ def reference_case(model_module_or_reference_out):
     obj=model_module_or_reference_out
     ref=obj.reference() if hasattr(obj,'reference') else obj
     units=[]; skipped=[]; originals={}
+    inferred=infer_inlets(ref,flowsheet,basis) if flowsheet else {}
     physics=ref.get('physics',{})
     reactor_count=sum(u.get('type')=='reactor' for u in physics.get('units',[]))
     for u in physics.get('units',[]):
         if u.get('type')=='reactor' and reactor_count==1:
             u=dict(physics.get('reactor',{}),**u)
             if hasattr(obj,'REACTION') and 'nu_list' not in u:
-                u['nu_list']=[obj.REACTION['nu']]
+                u['nu_list']=[obj.REACTION['nu']]+list(obj.REACTION.get('side_reactions') or [])
         name=u.get('name','?')
+        inf=inferred.get(name,{})
+        if inf:
+            u=dict(u)
+            if 'inlet_kmol_per_t' not in u and 'feed' not in u and 'feed' in inf: u['inlet_kmol_per_t']=inf['feed']
+            for k in ('T_in_K','P_in_bar'):
+                if k not in u and k in inf: u[k]=inf[k]
+        if 'T_out_K' not in u and 'T_process_out_K' in u: u=dict(u,T_out_K=u['T_process_out_K'])
         try:
             if name in originals: raise ValueError('duplicate unit name')
             spec=dict(u.get('idaes_case') or {})
@@ -84,8 +192,10 @@ def reference_case(model_module_or_reference_out):
             if 'feed' not in spec:
                 feed=u.get('inlet_kmol_per_t')
                 if feed is None:
+                    if 'feed' not in u: raise ValueError('missing inlet composition (not given and not derivable from the flowsheet streams)')
                     f=u['feed']; feed={s:y*f['kmol_per_t'] for s,y in f['mol_frac'].items()}
                 spec['feed']=feed
+            if name in inferred: spec['inferred_from']=inferred[name]['inferred_from']
             for target,candidates in [('T_in_K',('T_in_K','T_K')),('P_in_bar',('P_in_bar','P_bar'))]:
                 if target not in spec:
                     value=next((u[k] for k in candidates if k in u),None)
@@ -104,12 +214,25 @@ def reference_case(model_module_or_reference_out):
     return dict(units=units),originals,skipped
 
 
-def idaes_check(model_module_or_reference_out):
-    """T1 ideal-gas reference check; >5% WARNING, no scoring or model mutation."""
-    case,originals,skipped=reference_case(model_module_or_reference_out)
+def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
+    """T1 ideal-gas reference check; >5% WARNING, no scoring or model mutation. A15: inlet states the agent did not
+    write are derived from the flowsheet streams (infer_inlets); a unit IDAES cannot solve is reported in 'failed' and
+    the other units are solved without it (units are independent snapshots), instead of failing the whole check."""
+    case,originals,skipped=reference_case(model_module_or_reference_out,flowsheet,basis)
     if not case['units']: return dict(ok=False,error='No units have complete IDAES states',skipped=skipped,comparisons=[])
-    result=run(case)
-    if not result.get('ok'): return dict(result,skipped=skipped,comparisons=[])
+    failed=[]
+    result={}
+    for _ in range(len(case['units'])):
+        result=run(case)
+        if result.get('ok'): break
+        err=str(result.get('error',''))
+        tail=err.split('Error: ',1)[-1]
+        bad=next((u['name'] for u in case['units'] if tail.startswith(u['name']+':')), None)
+        if bad is None: return dict(result,skipped=skipped,failed=failed,comparisons=[])
+        failed.append(dict(name=bad,reason=err[-300:]))
+        case=dict(case,units=[u for u in case['units'] if u['name']!=bad])
+        if not case['units']: return dict(ok=False,error='every mapped unit failed in IDAES',skipped=skipped,failed=failed,comparisons=[])
+    if not result.get('ok'): return dict(result,skipped=skipped,failed=failed,comparisons=[])
     rows=[]
     for solved in result['units']:
         u=originals[solved['name']]
@@ -117,6 +240,11 @@ def idaes_check(model_module_or_reference_out):
             if field not in u or field not in solved: continue
             a,b=u[field],solved[field]; difference=abs(a-b)/max(abs(b),1e-10)
             rows.append(dict(unit=u['name'],field=field,harness=a,idaes=b,relative_difference=difference,
+                             status='WARNING' if difference>.05 else 'PASS'))
+        if 'cooling_duty_GJ_per_t' in u and 'heat_duty_GJ_per_t' not in u and 'heat_duty_GJ_per_t' in solved:
+            # A15: units that record removed heat as a positive cooling duty (knockout drums, coolers)
+            a,b=u['cooling_duty_GJ_per_t'],-solved['heat_duty_GJ_per_t']; difference=abs(a-b)/max(abs(b),1e-10)
+            rows.append(dict(unit=u['name'],field='cooling_duty_GJ_per_t',harness=a,idaes=b,relative_difference=difference,
                              status='WARNING' if difference>.05 else 'PASS'))
         expected=u.get('outlet_kmol_per_t',{})
         for s,a in expected.items():
@@ -131,5 +259,6 @@ def idaes_check(model_module_or_reference_out):
                 b=solved[key][s]; difference=abs(a-b)/max(abs(b),1e-8)
                 rows.append(dict(unit=u['name'],field=phase+'.'+s,harness=a,idaes=b,relative_difference=difference,
                                  status='WARNING' if difference>.05 else 'PASS'))
-    return dict(ok=True,comparisons=rows,skipped=skipped,solver_status=result['solver_status'],
-                status='WARNING' if skipped or any(r['status']=='WARNING' for r in rows) or not rows else 'PASS')
+    return dict(ok=True,comparisons=rows,skipped=skipped,failed=failed,solver_status=result['solver_status'],
+                inferred_inlets={u['name']:u['inferred_from'] for u in case['units'] if 'inferred_from' in u},
+                status='WARNING' if skipped or failed or any(r['status']=='WARNING' for r in rows) or not rows else 'PASS')

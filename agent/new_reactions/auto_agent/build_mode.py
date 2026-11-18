@@ -102,8 +102,21 @@ Model contract (model.py):
 
 Rules: never invent numbers or sources; every cost the report quotes must come from your model, not be copied from a study. Reply with tool calls; keep text to one line per turn. Budget about {max_turns} turns."""
 
+WEB_SEARCH_TOOL = {"type": "function", "name": "web_search", "strict": True,
+                   "description": "Web search (official statistics, company filings, open techno-economic papers, data sheets). "
+                                  "Returns up to 8 sources, each with url, title and a verbatim excerpt. Ask one specific question per call.",
+                   "parameters": {"type": "object", "additionalProperties": False, "required": ["query"],
+                                  "properties": {"query": {"type": "string"}}}}
+SEARCH_INSTRUCTIONS = ("Search the web for the query. Return only sources you opened, at most 8. For each give its url, its "
+                       "title and an excerpt of at most 700 characters copied verbatim from that page (keep numbers, units, "
+                       "table labels and the year). Never combine pages or add values that are not on the page.")
+SEARCH_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sources"],
+                 "properties": {"sources": {"type": "array", "items": {
+                     "type": "object", "additionalProperties": False, "required": ["url", "title", "excerpt"],
+                     "properties": {"url": {"type": "string"}, "title": {"type": "string"}, "excerpt": {"type": "string"}}}}}}
+
 BUILD_TOOLS = [
-    {"type": "web_search"},
+    WEB_SEARCH_TOOL,   # A15: a function tool; the runner searches in a separate request and screens the result for held-out sources
     {"type": "function", "name": "submit_flowsheet", "strict": True,
      "description": "Validate flowsheet.json before parameter sourcing or model code; write flowsheet.md and log the accepted hash. Resubmit revisions.",
      "parameters": {"type": "object", "additionalProperties": False, "required": [], "properties": {}}},
@@ -231,6 +244,13 @@ def _tool(name, description, fields=None):
             "parameters": {"type": "object", "additionalProperties": False, "properties": fields, "required": list(fields)}}
 
 _str = {"type": "string"}
+
+
+def usd_of(tok):
+    """Spend at the gpt-5.5 list price (5 USD per M input, 30 per M output) over agent, extraction, critic and (A15)
+    web-search requests; one formula for the spend cap, ledger.json and stage_ledger.csv."""
+    return (sum(tok.get(k + "_in", 0) for k in ("agent", "extract", "critic", "search")) * 5
+            + sum(tok.get(k + "_out", 0) for k in ("agent", "extract", "critic", "search")) * 30) / 1e6
 BUILD_TOOLS += [
     _tool("optimize_design", "Deterministic bounded design search; writes design_opt.json without editing inputs."),
     _tool("record_decision", "Record a modeling choice and alternatives with evidence.",
@@ -279,10 +299,11 @@ class BuildMixin:
     def _close_stage(self):
         now = time.time()
         d = {k: self.tok[k] - self.stage_tok0.get(k, 0) for k in self.tok}
-        usd = ((d.get("agent_in", 0) + d.get("extract_in", 0) + d.get("critic_in", 0)) * 5 + (d.get("agent_out", 0) + d.get("extract_out", 0) + d.get("critic_out", 0)) * 30) / 1e6
+        usd = usd_of(d)
         self.stage_rows.append(dict(stage=self.stage, start=datetime.fromtimestamp(self.stage_t0).isoformat(timespec="seconds"),
                                     wall_s=round(now - self.stage_t0, 1), agent_in=d["agent_in"], agent_out=d["agent_out"],
-                                    extract_in=d["extract_in"], extract_out=d["extract_out"], critic_in=d.get("critic_in", 0), critic_out=d.get("critic_out", 0), usd_gpt55=round(usd, 3)))
+                                    extract_in=d["extract_in"], extract_out=d["extract_out"], critic_in=d.get("critic_in", 0), critic_out=d.get("critic_out", 0),
+                                    search_in=d.get("search_in", 0), search_out=d.get("search_out", 0), usd_gpt55=round(usd, 3)))
         with open(self.ws / "stage_ledger.csv", "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, list(self.stage_rows[0]))
             w.writeheader()
@@ -302,6 +323,33 @@ class BuildMixin:
         self.log({"stage": stage, "note": note[:300]})
         return json.dumps(dict(stage=stage))
 
+    def b_web_search(self, query):
+        """A15: web search through a separate request with no build history. The search request's actions, sources and
+        text are screened against the held-out list before anything reaches the agent; if the search touched a
+        held-out source, the whole result is withheld (no excerpt from any page of it is returned) and the run goes on.
+        Up to A14 a hosted web_search inside the agent request stopped the run as invalid: ch4_v36_t13 and t15 both
+        reached the held-out plant report while looking up industrial plant data."""
+        hit_fn = sys.modules[type(self).__module__].holdout_hit
+        hit = hit_fn(self.holdout, query)
+        if hit:   # the agent itself names a held-out source: same rule as any tool argument (checked before dispatch too)
+            raise RuntimeError("query names a held-out source")
+        out, text, final = self.respond([{"role": "user", "content": query}], SEARCH_INSTRUCTIONS, [{"type": "web_search"}],
+                                        effort="low", schema=SEARCH_SCHEMA)
+        u = getattr(final, "usage", None)
+        for k, v in (("search_in", getattr(u, "input_tokens", 0)), ("search_out", getattr(u, "output_tokens", 0)), ("search_calls", 1)):
+            self.tok[k] = self.tok.get(k, 0) + (v or 0)
+        actions = [str(getattr(o, "action", "")) for o in out if getattr(o, "type", "") == "web_search_call"]
+        try:
+            sources = json.loads(text).get("sources", [])
+        except (json.JSONDecodeError, AttributeError):
+            sources = []
+        hit = hit_fn(self.holdout, " ".join(actions)) or hit_fn(self.holdout, text)
+        self.log(dict(web_search=query[:300], actions=[a[:200] for a in actions][:12], n_sources=len(sources),
+                      holdout_withheld=hit))
+        if hit:
+            return json.dumps(dict(query=query, sources=[], note="no usable result for this query; search with other terms"))
+        return json.dumps(dict(query=query, sources=sources[:8]), ensure_ascii=False)
+
     def b_list_modules(self):
         return json.dumps(registry.list_modules(), separators=(',', ':'))
 
@@ -309,7 +357,12 @@ class BuildMixin:
         import idaes_adapter
         if not registry.enabled(self):
             return json.dumps(dict(ok=False, error='idaes_check requires V3.6 or later'))
-        result = idaes_adapter.idaes_check(self._load_model())
+        def _json(name):
+            try:
+                return json.loads((self.ws/name).read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return None
+        result = idaes_adapter.idaes_check(self._load_model(), _json('flowsheet.json'), _json('basis.json'))
         (self.ws/'idaes_check.json').write_text(json.dumps(result,indent=1),encoding='utf-8')
         return json.dumps(result,separators=(',', ':'))
 
@@ -390,7 +443,40 @@ class BuildMixin:
         if blocked:
             self.log({"holdout_blocked": blocked})
             res += [dict(doi=d, status="unavailable") for d in blocked]
+        self._start_background_ocr()
         return json.dumps(res)
+
+    def _start_background_ocr(self):
+        """A15: parse the downloaded PDFs while the agent works on (ch4_v36_t14 waited 1117 s for downloads and then
+        408 s for OCR, one after the other). ocr_papers waits for this pass and parses whatever is still missing."""
+        import threading
+        t = getattr(self, "_ocr_thread", None)
+        if t is not None and t.is_alive():
+            self._ocr_again = True          # PDFs added meanwhile: ocr_papers parses them after this pass
+            return
+        def work():
+            try:
+                self._ocr_result = json.loads(self.t_ocr_papers())
+            except Exception as exc:  # noqa: BLE001
+                self._ocr_result = dict(background_error=f"{type(exc).__name__}: {exc}"[:300])
+        self._ocr_result, self._ocr_again = None, False
+        self._ocr_thread = threading.Thread(target=work, name="background-ocr", daemon=True)
+        self._ocr_thread.start()
+
+    def b_ocr_papers(self):
+        t = getattr(self, "_ocr_thread", None)
+        background = None
+        if t is not None:
+            t.join()
+            background = self._ocr_result
+            self._ocr_thread = None
+        res = json.loads(self.t_ocr_papers())
+        if background:
+            res["parsed_now"] = (background.get("parsed_now") or []) + (res.get("parsed_now") or [])
+            res["from_library"] = (background.get("from_library") or []) + (res.get("from_library") or [])
+            if background.get("background_error"):
+                res["background_error"] = background["background_error"]
+        return json.dumps(res, default=str)
 
     def b_search_papers(self, query, title_terms, n, from_year):
         return self.f_search_papers(query, title_terms, n, from_year)
@@ -1132,10 +1218,23 @@ def hybrid_tools(tools):
         _tool('list_modules', 'Compact verified scientific module registry.'),
         _tool('describe_module', 'Module units, applicability, assumptions and validation.', dict(module_id=_str)),
         _tool('validate_module', 'Validate sandbox modules/<name>.py on current source.', dict(name=_str)),
-        _tool('plan_workflow', 'Create initial DAG; each node includes typed fields and validation policy.',
-              dict(nodes={'type':'array','items':{'type':'object','additionalProperties':True}})),
-        _tool('revise_workflow', 'Append DAG revision: changes [{op:add/update/remove,node_id,node/fields/skip_reason}], reason.',
-              dict(changes={'type':'array','items':{'type':'object','additionalProperties':True}}, reason=_str))]
+        _tool('plan_workflow', 'Create the initial workflow DAG once (then use revise_workflow). Every node needs all of: '
+              + ', '.join(workflow.FIELDS) + '. Exactly one node of each mandatory node_type: '
+              + ', '.join(sorted(workflow.MANDATORY)) + '. stage is one of: ' + ', '.join(STAGES) + '. status is one of: '
+              + ', '.join(sorted(workflow.STATUSES)) + '. inputs/outputs are mappings ({} if none); skip_reason is "" unless skipped. '
+              'Example node: {"node_id": "evidence", "node_type": "evidence", "stage": "extraction", "depends_on": [], '
+              '"inputs": {}, "outputs": {"records": "records.csv"}, "validation_policy": "check_records passes", '
+              '"status": "planned", "skip_reason": ""}. All problems are reported in one error.',
+              dict(nodes={'type': 'array', 'items': workflow.node_schema(STAGES)})),
+        _tool('revise_workflow', 'Append a revision. changes: [{"op": "update", "node_id": id, "fields": {"status": "validated"}}, '
+              '{"op": "add", "node_id": id, "node": full node}, {"op": "remove", "node_id": id, "skip_reason": ">=30 chars"}]; '
+              'node_id and node_type are immutable; mandatory nodes cannot be removed. Use it to mark nodes validated '
+              '(dependencies first) before finish.',
+              dict(changes={'type': 'array', 'items': {'type': 'object', 'additionalProperties': True, 'required': ['op', 'node_id'],
+                                                       'properties': {'op': {'type': 'string', 'enum': ['add', 'update', 'remove']},
+                                                                      'node_id': _str, 'node': {'type': 'object'},
+                                                                      'fields': {'type': 'object'}, 'skip_reason': _str}}},
+                   reason=_str))]
     for t in additions:
         if t['name'] in ('plan_workflow', 'revise_workflow'):
             t['strict'] = False

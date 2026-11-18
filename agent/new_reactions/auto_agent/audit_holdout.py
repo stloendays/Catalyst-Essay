@@ -18,9 +18,15 @@ def audit(run_dir, rxn, holdout_path=None, output_dir=None):
     needles = [d.lower() for d in h.get("dois", [])] + [u.lower() for u in h.get("url_fragments", [])]
     keysets = [[k.lower() for k in ks] for ks in h.get("keyword_sets", [])]
     texts = []
+    withheld = 0
     for l in open(run / "trace.jsonl", encoding="utf-8"):
         x = json.loads(l)
-        if "web_search" in x or "holdout_blocked" in x or x.get("tool") in ("download_papers", "search_papers"):
+        if x.get("holdout_withheld"):
+            # A15: the runner's search request touched a held-out source and withheld the whole result from the agent;
+            # only the agent-written query is agent content
+            withheld += 1
+            texts.append(("trace web_search query", str(x.get("web_search", "")).lower()))
+        elif "web_search" in x or "holdout_blocked" in x or x.get("tool") in ("download_papers", "search_papers"):
             texts.append(("trace", json.dumps(x, ensure_ascii=False).lower()))
     for f in ("sources.csv", "report.md", "candidates.csv"):
         p = run / f
@@ -58,7 +64,7 @@ def audit(run_dir, rxn, holdout_path=None, output_dir=None):
     blocked = sum(1 for l in open(run / "trace.jsonl", encoding="utf-8") if "holdout_blocked" in l)
     # candidates.csv lists search results the agent saw only as titles; a hit there alone is a warning, not a leak
     leak = [x for x in hits if x["where"] != "candidates.csv"]
-    res = dict(run=str(run), rxn=rxn, leak=bool(leak), hits=hits[:30], downloads_blocked=blocked)
+    res = dict(run=str(run), rxn=rxn, leak=bool(leak), hits=hits[:30], downloads_blocked=blocked, searches_withheld=withheld)
     dest = Path(output_dir) if output_dir else run
     dest.mkdir(exist_ok=True, parents=True)
     (dest / "holdout_audit.json").write_text(json.dumps(res, indent=1), encoding="utf-8")

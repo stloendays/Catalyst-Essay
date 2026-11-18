@@ -154,7 +154,11 @@ def test_interfaces():
     near=copy.deepcopy(out)
     r=near['physics']['reactor']
     r['per_pass_conversion']=ic.equilibrium_conversion(m.REACTION['nu'],m.REACTION['key'],r['feed_mol_frac'],r['T_K'],r['P_bar'])*.99
-    assert ic.reactor_process(m,near,flow).status=='WARNING'
+    # A15: the outlet must follow the conversion (extent check), so rebuild it from the reaction extent
+    nu,key=m.REACTION['nu'],m.REACTION['key']
+    xi=r['per_pass_conversion']*r['inlet_kmol_per_t'][key]/-nu[key]
+    r['outlet_kmol_per_t']={s:r['inlet_kmol_per_t'].get(s,0)+xi*nu.get(s,0) for s in set(r['inlet_kmol_per_t'])|set(nu)}
+    assert ic.reactor_process(m,near,flow).status=='WARNING', ic.reactor_process(m,near,flow)
     r['per_pass_conversion']=1.1
     assert ic.reactor_process(m,near,flow).status=='BLOCK'
     bad=copy.deepcopy(out); first=next(iter(bad['physics']['reactor']['outlet_kmol_per_t']))

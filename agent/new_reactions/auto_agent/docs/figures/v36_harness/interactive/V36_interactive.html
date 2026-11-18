@@ -57,6 +57,8 @@ svg.wires{position:absolute;inset:0;width:1240px;height:640px;overflow:visible}
 .lib b{font-size:16px}
 .lib .rows{color:var(--ink2);font-size:13px;margin-top:6px;line-height:1.7}
 .lib .rows em{font-style:normal;color:var(--pr);font-weight:500}
+.lib.gov{left:760px;top:30px;width:450px;height:126px;border-color:var(--grey);color:var(--ink);padding:10px 16px}
+.lib.gov .rows{line-height:1.6}
 .over .node .n,.over .node .chips,.over .lib .rows,.over .det{display:none}
 .det{position:absolute;font-size:13px;color:var(--grey)}
 .redlbl{position:absolute;font-size:14px;font-weight:700;color:var(--red)}
@@ -91,8 +93,8 @@ svg.wires{position:absolute;inset:0;width:1240px;height:640px;overflow:visible}
 <div class="wrap">
 <header>
   <div>
-    <h1>一次 AI 建模里，谁做什么（V3.6，可展开）</h1>
-    <p class="sub">点任一节点看<b>工具细则 · 功能解释 · 实例</b>；切到“总览”或缩小，只剩主流程。实例取自甲烷化开发集运行 ch4_v36_t14。</p>
+    <h1>AI 建模（V3.6）</h1>
+    <p class="sub">点节点看<b>工具细则 · 功能解释 · 实例</b>；切到“总览”或缩小，只剩主流程。实例取自甲烷化开发集运行 ch4_v36_t14。</p>
   </div>
   <div class="tools">
     <div class="seg" role="group" aria-label="显示层级">
@@ -142,17 +144,20 @@ const N = [
    <li>工具：<code>search_papers</code> → <code>screen_papers</code> → <code>download_papers</code> → <code>ocr_papers</code> → <code>extract_papers</code> → <code>check_records</code>。</li>
    <li>每条记录必须带论文、页码、表或图的位置；没有出处的数不能进模型。</li>
    <li>留出拦截全程生效：拼写先规范化，再按关键词组比对，消息和所有工具参数都查；一旦碰到留出来源，本次运行立即停止并判无效。</li>
+   <li><b>论文库</b>（A15）：下载前先按 DOI 查共享论文库，库里有就直接复制；新下载的 PDF 自动入库。OCR 结果按 PDF 内容缓存，同一份 PDF 不再重复解析。现有 227 篇 PDF、288 份解析结果。</li>
+   <li>开放获取下载 6 路并行；每次下载完就在后台开始 OCR（A15）。</li>
+   <li><code>web_search</code> 由程序另开请求去搜，结果先比对留出名单；这次搜索只要碰到留出来源，整次结果都不交给 AI，运行继续（A15）。</li>
    <li>抽取结果可缓存复用（<code>--reuse-extraction</code>），重复运行不必再抽一遍。</li></ul>`,
   what:`<p>这一步只收集证据，不做判断。AI 决定搜什么、留哪几篇，数值由抽取工具写成 <code>records.csv</code>，出处写进 <code>sources.csv</code>。</p><p>AI 看不到用来打分的参考工厂 TEA（留出值），所以它不能照着答案凑数。</p>`,
   ex:`<table><tr><th>t14</th><th>数值</th></tr>
    <tr><td>抽出的记录</td><td>245 条</td></tr><tr><td>来源</td><td>77 个</td></tr>
    <tr><td>下载 / OCR / 抽取用时</td><td>1117 s / 328 s / 400 s</td></tr></table>
-   <p>同一批的 t13、t15 在网络搜索时碰到留出来源（STORE&amp;GO），被拦截自动停下，两次都判无效，没有进入结果。</p>`},
+   <p>同一批的 t13、t15 在网络搜索时碰到留出来源（STORE&amp;GO），被拦截自动停下，两次都判无效，没有进入结果。A15 起，这类搜索的结果整体不交给 AI，运行继续。</p>`},
  {id:"route",lane:"ai",x:420,y:96,t:"选工艺路线",n:"至少比较\n两种方案",chips:["record_decision","plan_workflow"],
   one:"定机理、动力学形式、界区、反应器和分离方案，每项给出至少两个备选。",
   tools:`<ul>
    <li><code>record_decision</code>：每个选择写明备选、计算值和理由，存进 <code>decisions.jsonl</code>。</li>
-   <li><code>plan_workflow</code> / <code>revise_workflow</code>：写出本次运行的步骤图 <code>workflow/rev_n.json</code>。证据、界区、流程图、模型检查、接口检查、独立复核、报告 7 个节点必须有，不能删也不能跳；其他节点可以加、换、跳，跳过要写 30 字以上的理由。每改一次生成新版本，旧版本保留。</li>
+   <li><code>plan_workflow</code> / <code>revise_workflow</code>：写出本次运行的步骤图 <code>workflow/rev_n.json</code>。证据、界区、流程图、模型检查、接口检查、独立复核、报告 7 个节点必须有，不能删也不能跳；其他节点可以加、换、跳，跳过要写 30 字以上的理由。每改一次生成新版本，旧版本保留。工具说明列出全部必填字段、允许取值和一个示例，格式不对时一次报出全部问题（A15）。</li>
    <li><code>submit_flowsheet</code>：先交流程图，通过后才能写模型。</li>
    <li><code>basis.json</code> 里必须声明排序策略：统一设计或参考工厂重建。</li></ul>`,
   what:`<p>AI 做离散的选择（用哪种反应器、哪种分离），连续的数（温度、压力等）留给后面的程序去优化。</p><p>选择都留了记录，事后可以查它为什么这样选。</p>`,
@@ -191,7 +196,7 @@ const N = [
   one:"物理门控和接口契约逐项检查，任何一项阻断就退回改模型。",
   tools:`<ul>
    <li>物理门控：元素守恒、反应热符号、最小压缩功和最小分离功；还有上限，例如放热反应器不能配外购预热、投资要在同类装置的量级内。</li>
-   <li>接口契约，结果分通过 / 警告 / 阻断：<br>反应器 → 流程：进出口物种、元素、平衡上限；<br>流程 → TEA：界区、产能、产品压力和组成、成本年份；<br>用到原子层时另查 DFT → MKM、MKM → 反应器。</li>
+   <li>接口契约，结果分通过 / 警告 / 阻断：<br>反应器 → 流程：进出口物种、元素、平衡上限；出口减入口必须能由声明的反应（含副反应）解释，转化率要和物流一致（A15）；<br>流程 → TEA：界区、产能、产品压力和组成、成本年份；<br>用到原子层时另查 DFT → MKM、MKM → 反应器。</li>
    <li>阻断：不往下游传，退回“搭模型”修改；警告：继续算，但警告原文必须写进报告。</li></ul>`,
   what:`<p>红线就是这一步：检查不过，模型退回 AI 改。这样错误在算成本之前就被挡住，而不是等看到结果才发现。</p>`,
   ex:`<table><tr><th>接口</th><th>t7 回放</th><th>t14</th></tr>
@@ -213,11 +218,11 @@ const N = [
   one:"独立 Critic 只挑工程问题；参考工厂用 IDAES 再算一遍；做敏感性分析。",
   tools:`<ul>
    <li><code>request_critique</code>：另一个模型审查，只报工程问题，AI 必须逐条回应。</li>
-   <li><code>idaes_check</code>：把参考工厂的单元交给 IDAES（独立环境，真实 ipopt 求解）重算，功、热负荷、出口组成差别超过 5% 记警告，要在报告里解释。不进优化循环，不影响得分。</li>
+   <li><code>idaes_check</code>：把参考工厂的单元交给 IDAES（独立环境，真实 ipopt 求解）重算，功、热负荷、冷却负荷、出口组成差别超过 5% 记警告，要在报告里解释。不进优化循环，不影响得分。单元没写入口状态时，由程序从流程图物流推出；某个单元解不出时单独记下，其余单元照常比较（A15）。</li>
    <li><code>run_sensitivity</code>、<code>assess_assumptions</code>：关键假设变化时结论稳不稳。</li></ul>`,
   what:`<p>前面的检查查的是“对不对得上”，这一步是换一个人、换一套软件再看一遍。</p><p>模块库本身已和 IDAES 对过：压缩机、换热器、闪蒸、平衡反应器四类差别在 0.0001% 以内。接 IDAES 时又用独立物性库核对，修正了甲醇、乙醇、乙烷、丙烷、丙烯 5 个物种的热容（原来 700 K 焓变偏低 26–33%）。</p>`,
-  ex:`<ul><li>Critic 第一轮指出：反应器出口的 CH4、H2O、CO 和 80% 转化率对不上，H 不守恒，0.630 kmol/t 的 CO 没有对应的反应。AI 按反应进度重算出口后通过。</li>
-   <li>IDAES 复算这次没跑通：反应器求解不可行，另有多个单元缺显式入口状态被跳过。下一版要让 AI 给每个单元写全入口状态。</li></ul>`},
+  ex:`<ul><li>Critic 第一轮指出：反应器出口有 0.630 kmol/t 的 CO，但声明的反应只有 Sabatier，没有生成 CO 的反应。AI 驳回了这条，模型照样通过。复核：C、H、O 都守恒，所以元素检查没拦住。A15 加了反应进度检查，用 t14 回放时这一项被阻断，补上逆水煤气变换反应后通过。</li>
+   <li>IDAES 复算这次没跑通：反应器求解不可行，另有 7 个单元缺入口状态被跳过，比较项为 0。A15 用 t14 回放：入口由程序推出，映射的单元从 1 个增加到 5 个，比较项增加到 3 个；CO2 进料压缩机轴功 0.557 vs IDAES 0.589 GJ/t，差 5.7%，记为警告。</li></ul>`},
  {id:"lib",lane:"pr",t:"模块库 UO-2.0",lib:true,
   one:"事先写好、逐个对照教科书或 NIST 算例测过的计算，共 42 个。AI 只能调用，不能改。",
   tools:`<table><tr><th>类别</th><th>模块</th></tr>
@@ -235,6 +240,27 @@ const N = [
    <tr><td>换热器对数平均温差</td><td>89.628 K</td></tr>
    <tr><td>10 bar 饱和蒸汽潜热</td><td>2014.4 kJ/kg</td></tr>
    <tr><td>Turton 投资</td><td>9 类设备按书中表格手算</td></tr></table>`},
+ {id:"cost",lane:"pr",t:"省 token、控费用",gov:true,
+  one:"每一轮 AI 都要把历史对话重发一遍，大部分输入花在重复内容上。程序从三处省：重复部分走缓存，截掉用不到的旧内容，给单次运行封顶。",
+  tools:`<ul>
+   <li><b>固定缓存键</b>：同一次运行的请求都带同一个 <code>prompt_cache_key</code>，重复的前缀由服务端从缓存读。实测（个人额度）：不带键时 12525 个输入 token 命中 0，带键命中 12288。</li>
+   <li><b>旧工具输出按批遮蔽</b>：最近 10 次工具输出保留全文；更早的输出和长参数（文件内容、代码）每满 20 次一起截成开头 300 字。原文仍在运行目录和 <code>trace.jsonl</code> 里，AI 需要时重读文件。按批截而不是每轮截，两批之间重发的前缀不变，缓存才能连续命中。</li>
+   <li><b>阶段交接摘要</b>：第一次进入机理动力学、写模型、分析阶段时，把之前的上下文压成一份交接摘要（笔记、决策、检查状态）。</li>
+   <li><b>固定工具列表</b>（A15）：每一轮都把全部工具发给 AI，请求前缀不变，换阶段不会让缓存失效；阶段限制改在调用时检查，越界调用会退回，并附上当前阶段能用的工具。</li>
+   <li><b>少走冤枉轮次</b>：读文件缓存、批量工具；工作流工具写全字段和取值，格式不对时一次报出全部问题（A15）。</li>
+   <li><b>论文库</b>（A15）：库里已有的 PDF 和 OCR 结果直接复制，不再下载、不再解析；下载并行，OCR 在后台跑。</li>
+   <li><b>文献抽取缓存</b>：<code>--reuse-extraction</code>（默认关）。缓存键是 PDF、抽取提示和抽取模型的哈希，命中时这一步不花 token。</li>
+   <li><b>费用上限</b>：<code>--max-usd</code>，默认 60 USD（按 gpt-5.5 标价折算）。用到 85% 时提示 AI 写报告收尾，到上限就停，本次判无效。</li>
+   <li><b>额度路由</b>：先用个人额度；额度用完就等重置（最多 6 h），运行不因此失败。</li></ul>`,
+  what:`<p>截掉的内容都还在文件里，AI 随时能重读，所以省 token 不丢信息。</p><p>这些措施都是通用的，不针对某个反应，也不改建模规则、门控和评分。每次运行按阶段把 token、缓存命中、用时和费用记进 <code>stage_ledger.csv</code>。</p>`,
+  ex:`<table><tr><th>t14</th><th>数值</th></tr>
+   <tr><td>建模输入 token</td><td>737 万</td></tr>
+   <tr><td>其中缓存命中</td><td>474 万（64%）</td></tr>
+   <tr><td>模型调用</td><td>221 次</td></tr>
+   <tr><td>按标价折算</td><td>42.1 USD（上限 60，未到 85% 提示线）</td></tr>
+   <tr><td>最贵的阶段</td><td>写报告：125 万输入，7.0 USD</td></tr></table>
+   <p>t14 里 221 轮有 51 轮是 <code>plan_workflow</code>、<code>revise_workflow</code>、<code>finish</code> 因格式不对被退回的重试，其中 32 轮在写报告阶段；同一次运行换了 29 次阶段，每换一次工具列表就变一次。A15 针对这两点做了修改：写全字段说明，固定工具列表。</p>
+   <p class="src">来源：D:\\agent_runs\\ch4_v36_t14\\ledger.json、stage_ledger.csv、trace.jsonl</p>`},
  {id:"write",lane:"ai",x:250,y:540,t:"AI 写",n:"",chips:["modules/*.py"],
   one:"库里没有的计算，AI 可以自己写成实验模块。",
   tools:`<ul><li>写在运行目录 <code>modules/&lt;name&gt;.py</code>：<code>META</code> 声明输入、输出和每个量的单位，另写假设和适用范围；提供 <code>compute(**inputs)</code> 和自带的 <code>tests()</code>。</li>
@@ -259,7 +285,7 @@ const N = [
   tools:`<ul><li><code>finish</code> 要求工作流里 7 个必经节点都是“已验证”，检查结果的指纹和当前文件一致，报告逐条包含警告原文。</li>
    <li>报告内容：成本、催化剂排序、敏感性和反向设计。</li>
    <li>每次运行记录 token、用时、标价费用和人工干预次数；单次费用上限 60 USD。</li></ul>`,
-  what:`<p>程序判“能交”，人再判“能用”。打分用的参考工厂 TEA 在评估侧，AI 全程看不到。</p>`,
+  what:`<p>程序判“能交”，人再判“能用”。打分用的参考工厂 TEA 在评估侧，AI 看不到。</p>`,
   ex:`<table><tr><th>t14 对照参考工厂</th><th>模型</th><th>参考（容差）</th><th></th></tr>
    <tr><td>H2 单耗 t/t</td><td>0.507</td><td>0.505（±5%）</td><td class="ok">通过</td></tr>
    <tr><td>CO2 单耗 t/t</td><td>2.787</td><td>2.785（±5%）</td><td class="ok">通过</td></tr>
@@ -275,7 +301,10 @@ let sel=null, tab="tools", scale=1, mode="det";
 
 N.forEach(d=>{
   let el;
-  if(d.lib){
+  if(d.gov){
+    el=document.createElement('button'); el.className='lib gov';
+    el.innerHTML=`<b>贯穿全程：省 token、控费用</b><div class="rows">固定缓存键 · 固定工具列表 · 旧输出按批遮蔽<br>阶段交接摘要 · 论文库 · 并行下载、后台 OCR<br>单次上限 <em>60 USD</em>；t14 缓存命中 <em>64%</em></div>`;
+  } else if(d.lib){
     el=document.createElement('button'); el.className='lib';
     el.innerHTML=`<b>模块库：事先写好、逐个测过</b><div class="rows"><em>42 个</em>，对照教科书或 NIST 算例测试<br>压缩机 · 泵 · 换热器 · 冷却 · 闪蒸分水<br>反应器 · 膜分离 · 变压吸附 · 精馏 · 设备投资<br>IDAES 复核</div>`;
   } else {

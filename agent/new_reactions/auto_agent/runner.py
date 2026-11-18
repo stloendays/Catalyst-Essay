@@ -21,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import sys
 import time
 import urllib.parse
@@ -38,6 +39,9 @@ DOCLING_PY = r"D:\Tools\docling-env\Scripts\python.exe"
 NUS_FETCH = r"D:\Tools\nus-fetch\nus-fetch.cmd"
 OCR_SCRIPT = HERE.parent / "ocr_docling.py"
 OCR_LOCK = HERE / "ocr.lock"
+OCR_SCALE = "4.0"
+DOWNLOAD_WORKERS = 6          # A15: parallel open-access downloads (network-bound; pdfium checks are serialised)
+PDFIUM_LOCK = threading.Lock()
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
       "Accept": "application/pdf,*/*"}
 MAX_OUT = 7000
@@ -109,6 +113,7 @@ from db_mode import DB_TOOLS, METHOD_DB, DBMixin  # noqa: E402
 from full_mode import FULL_TOOLS, METHOD_FULL, FullMixin  # noqa: E402
 import strategies as sg  # noqa: E402
 from lean_mode import LEAN_TOOLS, METHOD_LEAN, LeanMixin  # noqa: E402
+from build_mode import usd_of  # noqa: E402
 from build_mode import (AGENT_ROOT, BUILD_TOOLS, METHOD_BUILD, METHOD_BUILD_V33, METHOD_BUILD_V331, STAGES, BuildMixin, ATOMIC_TOOLS,  # noqa: E402
                         ATOMIC_PROMPT, stage_handoff, lean_tools)
 NUS_LOCK = HERE / "nus.lock"
@@ -160,8 +165,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
 
     def usd_now(self):
         """Spend so far at the gpt-5.5 list price (5 USD per M input, 30 per M output; the same basis as the ledger)."""
-        return ((self.tok["agent_in"] + self.tok["extract_in"]) * 5 + (self.tok["agent_out"] + self.tok["extract_out"]) * 30
-                + (self.tok.get("critic_in", 0)) * 5 + (self.tok.get("critic_out", 0)) * 30) / 1e6
+        return usd_of(self.tok)
 
     def write_ledger(self, status="running"):
         led = dict(status=status, reaction=self.reaction, model=self.model, route=getattr(getattr(self, "router", None), "client", None) and self.router.client._route,
@@ -171,8 +175,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                    tokens_total=sum(v for k, v in self.tok.items() if "calls" not in k and "cached" not in k),
                    tool_seconds={k: round(v, 1) for k, v in self.tool_time.items()},
                    reveal_budget=getattr(self, "budget", None), reveal_spent=getattr(self, "spent", None),
-                   usd_cap=self.max_usd, usd_equivalent_at_gpt55_list_price=round(((self.tok["agent_in"] + self.tok["extract_in"]) * 5
-                                                             + (self.tok["agent_out"] + self.tok["extract_out"]) * 30) / 1e6, 2))
+                   usd_cap=self.max_usd, usd_equivalent_at_gpt55_list_price=round(usd_of(self.tok), 2))
         (self.ws / "ledger.json").write_text(json.dumps(led, indent=1), encoding="utf-8")
 
     def path(self, p):
@@ -270,42 +273,65 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         self.log({"search_fallback": "crossref", "n": len(out)})
         return json.dumps(drop_holdout(getattr(self, "holdout", None), out), ensure_ascii=False)
 
-    def t_download_papers(self, dois):
+    def _oa_download(self, doi):
+        """Open-access download of one DOI with the title check; None when no checked PDF was found."""
         import pypdfium2 as pdfium
-        res, failed = [], []
-        for doi in dois:
-            dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
-            if dst.exists():
-                res.append(dict(doi=doi, status="ok", file=dst.name)); continue
+        dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
+        try:
+            w = json.load(urllib.request.urlopen(urllib.request.Request("https://api.openalex.org/works/doi:" + doi,
+                          headers={"User-Agent": "catalyst-essay-agent"}), timeout=60))
+        except Exception:  # noqa: BLE001
+            return dict(doi=doi, status="not in OpenAlex")
+        urls = list(dict.fromkeys(l.get("pdf_url") for l in [w.get("best_oa_location") or {}] + (w.get("locations") or [])
+                                  if l and l.get("pdf_url")))
+        title_words = re.findall(r"[a-z]{5,}", (w.get("title") or "").lower())[:6]
+        for u in urls:
             try:
-                w = json.load(urllib.request.urlopen(urllib.request.Request("https://api.openalex.org/works/doi:" + doi,
-                              headers={"User-Agent": "catalyst-essay-agent"}), timeout=60))
-            except Exception as e:  # noqa: BLE001
-                res.append(dict(doi=doi, status="not in OpenAlex")); continue
-            urls = list(dict.fromkeys(l.get("pdf_url") for l in [w.get("best_oa_location") or {}] + (w.get("locations") or [])
-                                      if l and l.get("pdf_url")))
-            title_words = re.findall(r"[a-z]{5,}", (w.get("title") or "").lower())[:6]
-            ok = False
-            for u in urls:
-                try:
-                    b = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
-                except Exception:  # noqa: BLE001
-                    continue
-                if not b.startswith(b"%PDF"):
-                    continue
-                dst.write_bytes(b)
-                try:
-                    pdf = pdfium.PdfDocument(str(dst))
+                b = urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=60).read()
+            except Exception:  # noqa: BLE001
+                continue
+            if not b.startswith(b"%PDF"):
+                continue
+            tmp = dst.with_suffix(f".{threading.get_ident()}.part")
+            tmp.write_bytes(b)
+            try:
+                with PDFIUM_LOCK:   # pdfium is not thread-safe
+                    pdf = pdfium.PdfDocument(str(tmp))
                     txt = " ".join(pdf[i].get_textpage().get_text_range() for i in range(min(2, len(pdf)))).lower()
                     n = len(pdf)
                     pdf.close()
-                except Exception:  # noqa: BLE001
-                    dst.unlink(); continue
-                if doi.lower() in txt or sum(x in txt for x in title_words) >= max(3, len(title_words) - 2):
-                    res.append(dict(doi=doi, status="ok", file=dst.name, pages=n, route="open access")); ok = True; break
-                dst.unlink()
-            if not ok:
-                failed.append(doi)
+            except Exception:  # noqa: BLE001
+                tmp.unlink(missing_ok=True); continue
+            if doi.lower() in txt or sum(x in txt for x in title_words) >= max(3, len(title_words) - 2):
+                os.replace(tmp, dst)
+                return dict(doi=doi, status="ok", file=dst.name, pages=n, route="open access")
+            tmp.unlink(missing_ok=True)
+        return None
+
+    def t_download_papers(self, dois):
+        """A15: the shared paper library is checked first (no download for a DOI it holds); open-access downloads run in
+        parallel threads (ch4_v36_t14 spent 1117 s downloading one DOI after another); new checked PDFs join the library."""
+        import paper_library
+        res, failed, todo = {}, [], []
+        for doi in dois:
+            dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
+            if dst.exists():
+                res[doi] = dict(doi=doi, status="ok", file=dst.name)
+            elif paper_library.get_pdf(doi, dst):
+                res[doi] = dict(doi=doi, status="ok", file=dst.name, route="paper library")
+            else:
+                todo.append(doi)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=DOWNLOAD_WORKERS) as ex:
+            for doi, r in zip(todo, ex.map(self._oa_download, todo)):
+                if r and r.get("status") == "ok":
+                    res[doi] = r
+                    paper_library.add_pdf(doi, self.ws / "pdf" / r["file"], r["route"], self.ws.name)
+                elif r:
+                    res[doi] = r
+                else:
+                    failed.append(doi)
+        res = [res[d] for d in dois if d in res]
         if failed:
             lst = self.ws / "pdf" / "_nus_todo.txt"
             lst.write_text("\n".join(failed), encoding="utf-8")
@@ -330,16 +356,27 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     if src.exists() and src != dst:
                         src.replace(dst)
                     res.append(dict(doi=doi, status="ok", file=dst.name, pages=r.get("pages"), route="NUS proxy"))
+                    paper_library.add_pdf(doi, dst, "NUS proxy", self.ws.name)
                 else:
                     res.append(dict(doi=doi, status="failed", note=(r or {}).get("note", "")[:80] if r else "no PDF"))
         return json.dumps(res)
 
     def t_ocr_papers(self):
+        """A15: a PDF whose bytes were parsed before by the same OCR script and settings gets the cached parse from the
+        paper library; only the rest go to Docling, and every new parse joins the library."""
+        import paper_library
+        (self.ws / "ocr").mkdir(exist_ok=True)
+        cached = [p.name for p in sorted((self.ws / "pdf").glob("*.pdf"))
+                  if not (self.ws / "ocr" / (p.stem[:60] + ".md")).exists()
+                  and paper_library.get_ocr(p, self.ws / "ocr", OCR_SCRIPT, OCR_SCALE)]
+        if not [p for p in (self.ws / "pdf").glob("*.pdf") if not (self.ws / "ocr" / (p.stem[:60] + ".md")).exists()]:
+            files = sorted(x.name for x in (self.ws / "ocr").glob("*.md"))
+            return json.dumps(dict(returncode=0, parsed_now=[], from_library=cached, md_files=files, stderr_tail=""))
         while OCR_LOCK.exists() and time.time() - OCR_LOCK.stat().st_mtime < 1800:
             time.sleep(5)
         OCR_LOCK.write_text(str(os.getpid()))
         try:
-            p = subprocess.run([DOCLING_PY, str(OCR_SCRIPT), "_agent_", "4.0"], cwd=str(self.ws),
+            p = subprocess.run([DOCLING_PY, str(OCR_SCRIPT), "_agent_", OCR_SCALE], cwd=str(self.ws),
                                capture_output=True, text=True, timeout=3000,
                                env=dict(os.environ, DOCLING_SRC=str(self.ws / "pdf"), DOCLING_DST=str(self.ws / "ocr")))
         finally:
@@ -347,7 +384,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         import ast
         logs = [ast.literal_eval(l) for l in p.stdout.splitlines() if l.startswith("{")] if p.returncode == 0 else []
         files = sorted(x.name for x in (self.ws / "ocr").glob("*.md"))
-        return json.dumps(dict(returncode=p.returncode, parsed_now=logs, md_files=files,
+        if p.returncode == 0:
+            for pdf in (self.ws / "pdf").glob("*.pdf"):
+                paper_library.add_ocr(pdf, self.ws / "ocr", OCR_SCRIPT, OCR_SCALE, self.ws.name)
+        return json.dumps(dict(returncode=p.returncode, parsed_now=logs, from_library=cached, md_files=files,
                                stderr_tail=p.stderr[-600:] if p.returncode else ""), default=str)
 
     def t_extract_records(self, paper_stem, instructions, fields, figure_keywords):
@@ -508,10 +548,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 warning = lean_chem.turn_warning(self)
                 if warning:
                     items.append({"role": "user", "content": warning})
-                request_tools = lean_chem.stage_tools(tools, self.stage, hybrid=registry.enabled(self))
-                if registry.enabled(self) and self.stage in ('model_code', 'model_checks', 'atomic_model', 'feedback', 'analysis'):
-                    request_tools += [t for t in tools if t.get('name') == 'idaes_check' and
-                                      not any(x.get('name') == 'idaes_check' for x in request_tools)]
+                # A15: the full tool list on every turn (stable prefix for the prompt cache); stage limits are enforced
+                # on the call below
+                request_tools = tools
                 self._history = items
             out, text, final = self.respond(items, instructions, request_tools, effort="medium")
             u = final.usage
@@ -556,7 +595,12 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 self._call_id = c.call_id
                 args = json.loads(c.arguments or "{}")
                 t = time.time()
-                if c.name == "finish" and self.build and finish_errors(self):
+                allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
+                           if self.build and lean_chem.enabled(self) else None)
+                if allowed is not None and c.name not in allowed:
+                    out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
+                             f"Call set_stage first if the work belongs to another stage.")
+                elif c.name == "finish" and self.build and finish_errors(self):
                     out_s = "NOT FINISHED: " + json.dumps(finish_errors(self))
                 elif c.name == "finish" and self.full and not self.lean and not self.build and critic_rounds < 2:
                     critic_rounds += 1

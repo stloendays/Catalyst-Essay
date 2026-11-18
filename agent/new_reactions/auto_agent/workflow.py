@@ -17,56 +17,109 @@ def latest(ws):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+FIELDS = ('node_id', 'node_type', 'stage', 'depends_on', 'inputs', 'outputs', 'validation_policy', 'status', 'skip_reason')
+
+
+def node_schema(stages):
+    """JSON schema of one workflow node for the tool definition (A15): every required field, its type and the allowed
+    values are stated up front. ch4_v36_t14 spent 51 of 221 turns on plan/revise_workflow and finish retries because the
+    tool only said 'typed fields' and validation reported one missing field per call."""
+    return {'type': 'object', 'additionalProperties': True, 'required': list(FIELDS), 'properties': {
+        'node_id': {'type': 'string', 'description': 'unique id'},
+        'node_type': {'type': 'string', 'description': 'one each of the mandatory types ' + ', '.join(sorted(MANDATORY))
+                      + '; any other name marks an optional computational node, which needs module_id + module_version '
+                        '(from list_modules) or experimental (a modules/<name>.py name)'},
+        'stage': {'type': 'string', 'enum': list(stages)},
+        'depends_on': {'type': 'array', 'items': {'type': 'string'}, 'description': 'node_ids; must form a DAG'},
+        'inputs': {'type': 'object', 'description': 'mapping name -> file or value, e.g. {"records": "records.csv"}; {} if none'},
+        'outputs': {'type': 'object', 'description': 'mapping name -> file, e.g. {"model": "model.py"}; {} if none'},
+        'validation_policy': {'type': 'string', 'description': 'nonempty: how the node is validated'},
+        'status': {'type': 'string', 'enum': sorted(STATUSES),
+                   'description': 'ready/running/validated need every dependency validated'},
+        'skip_reason': {'type': 'string', 'description': '"" unless status is skipped; then >= 30 characters; mandatory nodes cannot be skipped'},
+        'module_id': {'type': 'string'}, 'module_version': {'type': 'string'}, 'experimental': {'type': 'string'}}}
+
+
 def validate(nodes, stages):
+    """Raise one ValueError that lists every problem found (A15), with the allowed values, not only the first one."""
     from registry import MODULES
     if not isinstance(nodes, list) or not nodes:
-        raise ValueError('nodes must be a nonempty list')
-    by_id = {}
-    for n in nodes:
-        for field in ('node_id', 'node_type', 'stage', 'depends_on', 'inputs', 'outputs', 'validation_policy', 'status', 'skip_reason'):
-            if field not in n:
-                raise ValueError('node missing '+field)
-        if not isinstance(n['node_id'], str) or not n['node_id'] or n['node_id'] in by_id:
-            raise ValueError('unique nonempty node_id required')
-        by_id[n['node_id']] = n
-        if n['stage'] not in stages or n['status'] not in STATUSES or not n['validation_policy']:
-            raise ValueError('invalid stage/status/validation_policy')
-        if not isinstance(n['depends_on'], list) or not isinstance(n['inputs'], dict) or not isinstance(n['outputs'], dict):
-            raise ValueError('depends_on list and inputs/outputs mappings required')
+        raise ValueError('nodes must be a nonempty list of node objects with fields ' + ', '.join(FIELDS))
+    errors, by_id = [], {}
+    for i, n in enumerate(nodes):
+        if not isinstance(n, dict):
+            errors.append(f'node[{i}] must be an object')
+            continue
+        label = f"node[{i}] {n.get('node_id', '?')}"
+        missing = [f for f in FIELDS if f not in n]
+        if missing:
+            errors.append(f'{label}: missing ' + ', '.join(missing))
+        unknown_alias = sorted({'id', 'type', 'validation', 'artifact'} & set(n))
+        if unknown_alias:
+            errors.append(f'{label}: unknown field(s) {unknown_alias}; use node_id, node_type, validation_policy, outputs')
+        key = n.get('node_id')
+        if not isinstance(key, str) or not key or key in by_id:
+            errors.append(f'{label}: node_id must be a unique nonempty string')
+        else:
+            by_id[key] = n
+        if 'stage' in n and n['stage'] not in stages:
+            errors.append(f"{label}: stage {n['stage']!r} not in {list(stages)}")
+        if 'status' in n and n['status'] not in STATUSES:
+            errors.append(f"{label}: status {n['status']!r} not in {sorted(STATUSES)}")
+        if 'validation_policy' in n and not n['validation_policy']:
+            errors.append(f'{label}: validation_policy must be nonempty')
+        if 'depends_on' in n and not isinstance(n['depends_on'], list):
+            errors.append(f'{label}: depends_on must be a list of node_ids')
+        for f in ('inputs', 'outputs'):
+            if f in n and not isinstance(n[f], dict):
+                errors.append(f'{label}: {f} must be a mapping name -> file/value ({{}} if none)')
+        kind = n.get('node_type')
         if n.get('module_id'):
             if n['module_id'] not in MODULES or n.get('module_version') != MODULES[n['module_id']]['version']:
-                raise ValueError('unknown module/version')
+                errors.append(f'{label}: unknown module_id/module_version (see list_modules)')
         elif n.get('experimental'):
             from registry import experimental_path
-            experimental_path(Path('.'), n['experimental'])
-        elif n['node_type'] not in MANDATORY:
-            raise ValueError('optional computational node needs module_id/version or experimental name')
-        if n['status'] == 'skipped':
-            if n['node_type'] in MANDATORY:
-                raise ValueError('mandatory node cannot be skipped')
-            if len(n['skip_reason'].strip()) < 30:
-                raise ValueError('skip_reason must have >=30 characters')
-    for kind in MANDATORY:
-        if sum(n['node_type'] == kind for n in nodes) != 1:
-            raise ValueError('exactly one mandatory node required: '+kind)
+            try:
+                experimental_path(Path('.'), n['experimental'])
+            except (ValueError, OSError) as exc:
+                errors.append(f'{label}: {exc}')
+        elif kind is not None and kind not in MANDATORY:
+            errors.append(f'{label}: optional node_type {kind!r} needs module_id + module_version or experimental; '
+                          f'mandatory types are {sorted(MANDATORY)}')
+        if n.get('status') == 'skipped':
+            if kind in MANDATORY:
+                errors.append(f'{label}: mandatory node cannot be skipped')
+            if len(str(n.get('skip_reason', '')).strip()) < 30:
+                errors.append(f'{label}: skip_reason must have >=30 characters')
+    for kind in sorted(MANDATORY):
+        count = sum(isinstance(n, dict) and n.get('node_type') == kind for n in nodes)
+        if count != 1:
+            errors.append(f'exactly one mandatory node required: {kind} (found {count})')
+    for n in by_id.values():
+        for dep in n.get('depends_on') if isinstance(n.get('depends_on'), list) else []:
+            if dep not in by_id:
+                errors.append(f"node {n['node_id']}: dependency missing: {dep}")
+            elif n.get('status') in ('ready', 'running', 'validated') and by_id[dep].get('status') != 'validated':
+                errors.append(f"node {n['node_id']} is {n['status']} but dependency {dep} is {by_id[dep].get('status')}, not validated")
     visiting, done = set(), set()
     def visit(key):
-        if key not in by_id:
-            raise ValueError('dependency missing: '+key)
         if key in visiting:
-            raise ValueError('workflow must be a DAG')
-        if key in done:
+            raise ValueError('workflow must be a DAG (cycle through ' + key + ')')
+        if key in done or key not in by_id:
             return
         visiting.add(key)
-        n = by_id[key]
-        for dep in n['depends_on']:
+        deps = by_id[key].get('depends_on')
+        for dep in deps if isinstance(deps, list) else []:
             visit(dep)
-            if n['status'] in ('ready', 'running', 'validated') and by_id[dep]['status'] != 'validated':
-                raise ValueError('dependency must be validated: '+dep)
         visiting.remove(key)
         done.add(key)
-    for key in by_id:
-        visit(key)
+    try:
+        for key in by_id:
+            visit(key)
+    except ValueError as exc:
+        errors.append(str(exc))
+    if errors:
+        raise ValueError(f'{len(errors)} problem(s): ' + '; '.join(errors))
 
 
 def _write(ws, nodes, reason, changes, stages):
@@ -101,6 +154,18 @@ def revise(ws, changes, reason, stages):
     if not old:
         raise ValueError('plan_workflow first')
     nodes = {n['node_id']: copy.deepcopy(n) for n in old['nodes']}
+    shape = []
+    for i, change in enumerate(changes):
+        if not isinstance(change, dict) or change.get('op') not in ('add', 'update', 'remove') or not change.get('node_id'):
+            shape.append(f'change[{i}] needs op add|update|remove and node_id')
+        elif change['op'] == 'add' and not isinstance(change.get('node'), dict):
+            shape.append(f'change[{i}] add needs node (a full node object)')
+        elif change['op'] == 'update' and not isinstance(change.get('fields'), dict):
+            shape.append(f'change[{i}] update needs fields (mapping of node fields to new values)')
+        elif change['op'] in ('update', 'remove') and change['node_id'] not in nodes:
+            shape.append(f"change[{i}] node_id {change['node_id']!r} not in revision {old['revision']}; existing: {sorted(nodes)}")
+    if shape:
+        raise ValueError(f'{len(shape)} problem(s): ' + '; '.join(shape))
     for change in changes:
         op, key = change['op'], change['node_id']
         if op == 'add':

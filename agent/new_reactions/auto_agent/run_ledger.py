@@ -115,6 +115,7 @@ def one(run):
            "agent_calls": tok.get("agent_calls"), "extract_calls": tok.get("extract_calls"),
            "agent_in": tok.get("agent_in", 0), "agent_out": tok.get("agent_out", 0), "extract_in": tok.get("extract_in", 0),
            "extract_out": tok.get("extract_out", 0), "critic_in": tok.get("critic_in", 0), "critic_out": tok.get("critic_out", 0),
+           "search_in": tok.get("search_in", 0), "search_out": tok.get("search_out", 0), "agent_cached_in": tok.get("agent_cached_in", 0),
            "tokens_total": led.get("tokens_total"), "usd_at_gpt55_list": led.get("usd_equivalent_at_gpt55_list_price"),
            **materials(run), "reference_plant": ref.get("name", ""), "reference_cost_usd_per_t": ref.get("cost", ""),
            "cheapest_catalyst": ch.get("catalyst", ""), "cheapest_cost_usd_per_t": ch.get("cost", "")}
@@ -179,8 +180,8 @@ def main(local=False):
           "| 运行 | 反应 | 用途 | 建模版本 | 结论 | 模型 / 路由 | 轮数 | 输入 token | 输出 token | 审查 token | 折算 USD | 时长 min | 论文 / 记录 / 催化剂 | 主要元素（记录数） |",
           "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|---|"]
     for r in rows:
-        tin = r["agent_in"] + r["extract_in"]
-        tout = r["agent_out"] + r["extract_out"]
+        tin = r["agent_in"] + r["extract_in"] + r.get("search_in", 0)
+        tout = r["agent_out"] + r["extract_out"] + r.get("search_out", 0)
         crit = r["critic_in"] + r["critic_out"]
         mat = f"{r.get('n_papers', '')} / {r.get('n_records', '')} / {r.get('n_catalysts', '')}" if "n_records" in r else ""
         L.append(f"| {r['run']} | {r['reaction_cn']} | {r['role']} | {r['build_mode']} | {r['validity']} | {r['model']} / "

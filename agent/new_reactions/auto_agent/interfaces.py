@@ -39,6 +39,47 @@ def scalar(x):
     return x
 
 
+def extent_problems(reaction, r, tol=0.01):
+    """A15: the reactor's outlet minus inlet must be a combination of the declared reactions (REACTION['nu'] plus the
+    optional REACTION['side_reactions'], a list of {species: coefficient}), and per_pass_conversion must equal the key
+    reactant consumed over the key reactant fed. Element balance alone does not catch a product that no declared
+    reaction makes: ch4_v36_t14 had 0.63 kmol/t CO at the outlet with only the Sabatier reaction declared (C, H and O
+    all balanced); the independent critic raised it, the agent rejected the comment and the model passed."""
+    import numpy as np
+    inlet = {s: scalar(v) for s, v in r['inlet_kmol_per_t'].items()}
+    outlet = {s: scalar(v) for s, v in r['outlet_kmol_per_t'].items()}
+    reactions = [reaction['nu']] + list(reaction.get('side_reactions') or [])
+    species = sorted(set(inlet) | set(outlet) | {s for nu in reactions for s in nu})
+    delta = np.array([outlet.get(s, 0.0) - inlet.get(s, 0.0) for s in species])
+    scale = max(float(np.abs(delta).max()), 1e-12)
+    problems = []
+    for i, nu in enumerate(reactions[1:]):
+        bad = [el for el in {e for s in nu for e in formula_elements(s)}
+               if abs(sum(c * formula_elements(s).get(el, 0) for s, c in nu.items())) > 1e-8]
+        if bad:
+            problems.append(f'side_reactions[{i}] not element-balanced: {bad}')
+    orphan = [s for s, d in zip(species, delta) if abs(d) > 1e-6 * scale and not any(nu.get(s) for nu in reactions)]
+    if orphan:
+        problems.append(f'species {orphan} change across the reactor but appear in no declared reaction')
+    M = np.array([[nu.get(s, 0.0) for nu in reactions] for s in species])
+    extents, *_ = np.linalg.lstsq(M, delta, rcond=None)
+    residual = delta - M @ extents
+    # the model computes outlets from extents, so a consistent reactor leaves only rounding; 0.1 % of the largest change
+    off = {s: round(float(x), 4) for s, x in zip(species, residual) if abs(x) > 1e-3 * scale}
+    if off:
+        problems.append('reactor outlet change not explained by the declared reactions (unexplained kmol/t: '
+                        f'{off}); declare the missing reaction in REACTION["side_reactions"] or recompute the outlet '
+                        'from reaction extents')
+    key = reaction.get('key')
+    if key in inlet and inlet[key] > 0 and 'per_pass_conversion' in r:
+        x_streams = (inlet[key] - outlet.get(key, 0.0)) / inlet[key]
+        x = scalar(r['per_pass_conversion'])
+        if abs(x_streams - x) > tol * max(abs(x), 1e-6) + 1e-4:
+            problems.append(f'per_pass_conversion {x:.4f} differs from the key reactant consumed in the reactor streams '
+                            f'({x_streams:.4f})')
+    return problems
+
+
 def reactor_process(model, out, flow):
     c = Contract('reactor_to_process')
     try:
@@ -58,6 +99,8 @@ def reactor_process(model, out, flow):
         for el in set(sides[0]) | set(sides[1]):
             a, b = (s.get(el, 0) for s in sides)
             c.require(abs(a-b) <= .01*max(abs(a), abs(b), 1e-12), 'reactor outlet element imbalance: '+el)
+        for reason in extent_problems(model.REACTION, r):
+            c.blocks.append(reason)
         eq = equilibrium_conversion(nu, model.REACTION['key'], r['feed_mol_frac'], r['T_K'], r['P_bar'])
         x = scalar(r['per_pass_conversion'])
         c.require(0 <= x <= 1 and x <= eq+.03, 'conversion exceeds equilibrium +0.03 or physical range')

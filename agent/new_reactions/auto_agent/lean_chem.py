@@ -171,8 +171,21 @@ ALWAYS = {'read_file', 'write_file', 'set_stage', 'finish', 'workspace_digest'}
 LITERATURE = {'search_papers', 'screen_papers', 'download_papers', 'ocr_papers', 'extract_papers', 'check_records', 'extract_records'}
 MODEL = {'optimize_design', 'check_model', 'run_python', 'check_atomic', 'record_decision'}
 
+IDAES_STAGES = ('model_code', 'model_checks', 'atomic_model', 'feedback', 'analysis')
+
+
 def stage_tools(tools, stage, hybrid=False):
+    allowed = stage_allowed(stage, hybrid)
+    return [t for t in tools if t.get('name', t.get('type')) in allowed]
+
+
+def stage_allowed(stage, hybrid=False):
+    """Tool names a stage may call. From A15 the agent always receives the full tool list (a stable request prefix keeps
+    the provider's prompt cache valid across stage changes; ch4_v36_t14 changed stage 29 times) and the runner rejects
+    a call outside this set with the allowed names, instead of changing the tool list per stage."""
     allowed = set(ALWAYS)
+    if hybrid and stage in IDAES_STAGES:
+        allowed.add('idaes_check')
     if hybrid:
         allowed |= {'plan_workflow', 'revise_workflow'}
         if stage in ('model_code', 'model_checks', 'atomic_model', 'feedback', 'reactor_flowsheet', 'analysis'):
@@ -189,7 +202,7 @@ def stage_tools(tools, stage, hybrid=False):
         allowed |= MODEL | {'assess_assumptions', 'resolve_debt', 'resolve_debts', 'request_critique', 'respond_critique', 'respond_critiques'}
     elif stage in ('analysis', 'report'):
         allowed |= {'run_analysis', 'run_sensitivity', 'run_three_optima', 'run_python', 'check_model'}
-    return [t for t in tools if t.get('name', t.get('type')) in allowed]
+    return allowed
 
 GROUPS = {**{s: ('literature', 40) for s in ('search', 'screening', 'download_ocr', 'extraction', 'mechanism_kinetics')},
           'reactor_flowsheet': ('flowsheet', 15), 'parameters': ('parameters', 25),

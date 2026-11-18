@@ -1,0 +1,165 @@
+"""Shared paper library (A15, user 2026-11-18): PDFs and their Docling parses kept once for every run.
+
+download_papers first looks a DOI up here and copies the PDF into the run instead of downloading it again; every PDF a
+run downloads and passes the title check is added. ocr_papers likewise copies a cached parse when the same PDF bytes were
+already parsed by the same OCR script and settings, and adds every new parse.
+
+Layout under D:\\agent_runs\\_paper_library (override with PAPER_LIBRARY):
+  pdf/<slug>.pdf            slug = the run's own PDF file name for the DOI (non-alphanumerics -> '_', first 60 chars)
+  ocr/<key>/<files>         key = sha256(PDF bytes) + sha256(OCR script) + image scale; files are <stem>.md,
+                            <stem>_figs.json and <stem>_figs/ written with the neutral stem 'paper'
+  index.jsonl               one line per addition: slug, doi, sha256, route, run, time (provenance only)
+
+Held-out DOIs never reach the library lookup: build-mode download_papers drops them before downloading. Writes are
+atomic (temporary file, then rename), so several runs can share the library.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import threading
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(os.environ.get("PAPER_LIBRARY", r"D:\agent_runs\_paper_library"))
+_LOCK = threading.Lock()
+
+
+def slug(doi):
+    return re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60]
+
+
+def _sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _atomic_copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + f".{uuid.uuid4().hex}.tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _log(entry, root=None):
+    root = Path(root or ROOT)
+    root.mkdir(parents=True, exist_ok=True)
+    with _LOCK, open(root / "index.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(dict(entry, time=datetime.now().isoformat(timespec="seconds")), ensure_ascii=False) + "\n")
+
+
+def get_pdf(doi, dst, root=None):
+    """Copy the library PDF for this DOI to dst; True on a hit."""
+    src = Path(root or ROOT) / "pdf" / (slug(doi) + ".pdf")
+    if not src.exists() or src.stat().st_size < 1000:
+        return False
+    with open(src, "rb") as f:
+        if f.read(4) != b"%PDF":
+            return False
+    _atomic_copy(src, Path(dst))
+    return True
+
+
+def add_pdf(doi, path, route, run="", root=None):
+    """Add a checked PDF (first copy wins; an existing entry is kept)."""
+    path = Path(path)
+    dst = Path(root or ROOT) / "pdf" / (slug(doi) + ".pdf")
+    if dst.exists() or not path.exists():
+        return False
+    _atomic_copy(path, dst)
+    _log(dict(kind="pdf", slug=slug(doi), doi=doi, sha256=_sha(path), route=route, run=run), root)
+    return True
+
+
+def ocr_key(pdf, script, scale):
+    return f"{_sha(pdf)[:24]}_{_sha(script)[:12]}_{scale}"
+
+
+def _ocr_files(ocr_dir, stem):
+    d = Path(ocr_dir)
+    return d / f"{stem}.md", d / f"{stem}_figs.json", d / f"{stem}_figs"
+
+
+def get_ocr(pdf, ocr_dir, script, scale, root=None):
+    """Copy a cached parse of these PDF bytes into ocr_dir under the run's stem; True on a hit."""
+    key = Path(root or ROOT) / "ocr" / ocr_key(pdf, script, scale)
+    md, figs_json, figs = _ocr_files(key, "paper")
+    if not (md.exists() and figs_json.exists()):
+        return False
+    stem = Path(pdf).stem[:60]
+    t_md, t_json, t_figs = _ocr_files(ocr_dir, stem)
+    if figs.exists():
+        shutil.copytree(figs, t_figs, dirs_exist_ok=True)
+    else:
+        t_figs.mkdir(parents=True, exist_ok=True)
+    _atomic_copy(figs_json, t_json)
+    _atomic_copy(md, t_md)          # the .md last: ocr_docling.py treats an existing .md as parsed
+    return True
+
+
+def add_ocr(pdf, ocr_dir, script, scale, run="", root=None):
+    """Store the run's parse of this PDF (md, figure captions, figure crops) if not cached yet."""
+    stem = Path(pdf).stem[:60]
+    md, figs_json, figs = _ocr_files(ocr_dir, stem)
+    if not (md.exists() and figs_json.exists()):
+        return False
+    key = Path(root or ROOT) / "ocr" / ocr_key(pdf, script, scale)
+    l_md, l_json, l_figs = _ocr_files(key, "paper")
+    if l_md.exists():
+        return False
+    if figs.exists():
+        shutil.copytree(figs, l_figs, dirs_exist_ok=True)
+    _atomic_copy(figs_json, l_json)
+    _atomic_copy(md, l_md)
+    _log(dict(kind="ocr", key=key.name, slug=stem, run=run), root)
+    return True
+
+
+def script_changed_at(script):
+    """Time of the last git commit that changed the OCR script (a checkout resets the file time); file time otherwise."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "log", "-1", "--format=%ct", "--", Path(script).name], cwd=Path(script).parent,
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+        if out:
+            return float(out)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return Path(script).stat().st_mtime
+
+
+def seed(runs_root=r"D:\agent_runs", script=None, scale="4.0", root=None):
+    """Fill the library from earlier runs' pdf/ and ocr/ folders (PDF file names are already DOI slugs). Skips files that
+    are not PDFs; the first copy of each slug wins. OCR outputs are added only when the run's .md was written after the
+    last change of the OCR script, so every cached parse came from the current script."""
+    root = Path(root or ROOT)
+    n_pdf = n_ocr = 0
+    script_mtime = script_changed_at(script) if script else None
+    for pdf in sorted(Path(runs_root).glob("*/pdf/*.pdf")):
+        if root in pdf.parents:
+            continue
+        try:
+            with open(pdf, "rb") as f:
+                if f.read(4) != b"%PDF":
+                    continue
+        except OSError:
+            continue
+        dst = root / "pdf" / (pdf.stem[:60] + ".pdf")
+        if not dst.exists():
+            _atomic_copy(pdf, dst)
+            _log(dict(kind="pdf", slug=pdf.stem[:60], doi=None, sha256=_sha(pdf), route="seed", run=pdf.parent.parent.name), root)
+            n_pdf += 1
+        if script:
+            md = pdf.parent.parent / "ocr" / (pdf.stem[:60] + ".md")
+            if md.exists() and md.stat().st_mtime > script_mtime:
+                n_ocr += add_ocr(pdf, md.parent, script, scale, run=pdf.parent.parent.name, root=root)
+    return dict(pdf_added=n_pdf, ocr_added=n_ocr, library=str(root))
+
+
+if __name__ == "__main__":
+    import sys
+    here = Path(__file__).resolve().parent
+    print(json.dumps(seed(sys.argv[1] if len(sys.argv) > 1 else r"D:\agent_runs", script=here.parent / "ocr_docling.py")))

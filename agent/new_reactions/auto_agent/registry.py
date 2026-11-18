@@ -30,6 +30,9 @@ After model_checks, call idaes_check on the reference plant and explain each uni
 Plan/revise a workflow DAG; validate evidence, basis, flowsheet, model_check, interface_check,
 independent_validation (critic), report. Skips need >=30-character reasons. Revisions are immutable.
 Interface fields: physics.reactor.inlet_kmol_per_t and outlet_kmol_per_t {species: kmol per t}; physics.boundary.product {species: {P_bar, mol_frac}};
+The reactor outlet minus inlet must be a combination of REACTION["nu"] and REACTION["side_reactions"] (optional list of
+element-balanced {species: coefficient}, e.g. a by-product reaction), and per_pass_conversion must equal the key reactant consumed / fed.
+Inlet states for idaes_check are derived from flowsheet streams where the model does not give them.
 basis.utilities.primary_efficiency {value, evidence}; every capex_basis has cost_year.
 Declare basis.ranking_strategy=shared_design or reference_reconstruction; per_catalyst is unsupported.
 design is continuous; design_int is enumerated. optimize_design(candidate) fixes a named candidate
