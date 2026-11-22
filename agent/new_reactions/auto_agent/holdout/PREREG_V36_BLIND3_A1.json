@@ -1,0 +1,16 @@
+{
+ "id": "V36-BLIND3-A1",
+ "written": "2026-11-22T15:38:22",
+ "amends": "PREREG_V36_BLIND3.json",
+ "change": "Amendment A1 to PREREG_V36_BLIND3.json (user, 2026-11-22), written before any build output of the round was evaluated.\n\nWhat happened: nh3dec_v36_r1b and nh3_v36_r1b started 2026-11-21 21:40 and reached the search/extraction stages (16 and\n19 agent turns); at 22:17/22:28 the personal API-YES quota ran out and both waited for its reset (the advisor key had no\ncredits); the laptop entered standby at 23:33 and shut down unexpectedly at 00:41 (System log events 506, 41, 6008);\nall processes were gone at the 08:27 restart. No model, check or evaluation of these runs exists or was looked at.\n\nChanges (run configuration only; no frozen file changes):\n1. A run interrupted by the machine (standby, shutdown, power loss) while the agent was still working is an\n   infrastructure interruption, not an agent failure. It is kept and reported, and the run is repeated under the next\n   suffix (r1b -> r1c). Interrupted runs are listed here by name; the list is extended only by a new amendment.\n2. LLM route: the user's own API-YES credential GPT-个人 (route api-yes-personal) only; the advisor key is not used.\n   When the quota is used up the run waits for its reset (LLM_WAIT_ON_LIMIT=1). Policy file below.",
+ "interrupted": [
+  "nh3dec_v36_r1b",
+  "nh3_v36_r1b"
+ ],
+ "route_policy_file": "D:\\agent_runs\\_route_policy_blind3.json",
+ "routes": [
+  "api-yes-personal"
+ ],
+ "wait_on_limit": true,
+ "machine": "keep-awake requested for the duration of the round; laptop on mains power"
+}
