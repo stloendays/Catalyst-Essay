@@ -106,7 +106,29 @@ def check_atomic(h):
             failures += ["plant_link: " + x for x in check_physics(m, m.plant_cost(rec), flow, basis=h._basis() if h._is_v3() else None)]
     except Exception as exc:
         failures.append(f"atomic: {type(exc).__name__}: {exc}")
+        loc = None
+        try:
+            from build_mode import feedback_on
+            import feedback
+            if feedback_on(h):                     # A16: where the error happened and who writes a missing file/key
+                loc = feedback.explain_exception(exc, h.ws).strip()
+        except ImportError:
+            pass
+    else:
+        loc = None
     result = dict(passed=not failures, failures=failures, input_fingerprint=h._fingerprint())
+    if loc:
+        result["exception_location"] = loc
+    try:
+        from build_mode import feedback_on
+        if failures and feedback_on(h):            # A16: per-check hint and history
+            grouped = {}
+            for f in failures:
+                grouped.setdefault("physics" if f.startswith("plant_link: ") else "mkm_to_reactor" if "tof" in f.lower()
+                                   else "atomic", []).append(f[len("plant_link: "):] if f.startswith("plant_link: ") else f)
+            result.update(h._review("check_atomic", grouped))
+    except ImportError:
+        pass
     (h.ws / "atomic_check.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 

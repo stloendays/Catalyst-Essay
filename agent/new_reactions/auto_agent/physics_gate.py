@@ -333,7 +333,12 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
             for el, n in formula_elements(s).items():
                 atoms[el] = atoms.get(el, 0) + n * v
         for el, v in atoms.items():
-            require(abs(v) < 1e-8, f"element {el} imbalanced in nu ({v})")
+            if abs(v) >= 1e-8:
+                # A16: name the species that carry the element and their contributions
+                contrib = sorted(((s, n * nu[s]) for s in nu for e, n in formula_elements(s).items() if e == el),
+                                 key=lambda x: -abs(x[1]))
+                require(False, f"element {el} imbalanced in nu ({v:g}); {el} atoms per species x coefficient: "
+                               + ", ".join(f"{s} {c:+g}" for s, c in contrib[:4]))
     check("element_balance reaction", stoichiometry)
 
     def boundary_balance():
@@ -346,10 +351,24 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
                 for el, n in formula_elements(s).items():
                     atoms[el] = atoms.get(el, 0) + mass / formula_mw(s) * n
             sides.append(atoms)
-        require(abs(masses[0] - masses[1]) <= .01 * max(masses), "total mass imbalance > 1%")
+        species = set(boundary["in_t_per_t"]) | set(boundary["out_t_per_t"])
+
+        def worst(per_species):
+            """A16: the species with the largest in-out differences, as 'X in a out b (diff d)'."""
+            rows = sorted(per_species, key=lambda r: -abs(r[1] - r[2]))[:3]
+            return ", ".join(f"{s} in {a:.4g} out {b:.4g} (diff {b - a:+.4g})" for s, a, b in rows)
+        if abs(masses[0] - masses[1]) > .01 * max(masses):
+            per = [(s, float(boundary["in_t_per_t"].get(s, 0)), float(boundary["out_t_per_t"].get(s, 0))) for s in species]
+            require(False, f"total mass imbalance > 1% (in {masses[0]:.4g}, out {masses[1]:.4g} t/t); largest species "
+                           f"differences in t/t: {worst(per)}")
         for el in set(sides[0]) | set(sides[1]):
             a, b = (s.get(el, 0) for s in sides)
-            require(abs(a - b) <= .01 * max(a, b), f"element {el} boundary imbalance > 1%")
+            if abs(a - b) > .01 * max(a, b):
+                per = [(s, float(boundary["in_t_per_t"].get(s, 0)) / formula_mw(s) * formula_elements(s).get(el, 0),
+                        float(boundary["out_t_per_t"].get(s, 0)) / formula_mw(s) * formula_elements(s).get(el, 0))
+                       for s in species if formula_elements(s).get(el)]
+                require(False, f"element {el} boundary imbalance > 1% (in {a:.4g}, out {b:.4g} t-mol {el}/t); largest "
+                               f"species differences in t-mol {el}/t: {worst(per)}")
         require(boundary["out_t_per_t"].get(product, 0) >= .99, f"product {product} out < 0.99 t/t")
     check("element_balance boundary_mass", boundary_balance)
 

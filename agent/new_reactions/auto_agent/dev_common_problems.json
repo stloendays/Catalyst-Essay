@@ -1,0 +1,146 @@
+{
+ "source": "development set only: ch4_, pdh_ runs in D:/agent_runs",
+ "runs": 23,
+ "problems": [
+  {
+   "id": "sources_file",
+   "problem": "sources.csv missing, misplaced or with rows that break the type rules",
+   "fix": "write sources.csv at the workspace top level with columns parameter,value,unit,type,source,location,low,high; types measured/published need URL/DOI and location, assumption needs low and high, prices are type price_table",
+   "failures": 17,
+   "builds": 11
+  },
+  {
+   "id": "file_names",
+   "problem": "reading files that no tool writes or before their tool ran",
+   "fix": "read only files listed by workspace_digest; each output file is written by one tool (for example evidence_debt.json by assess_assumptions, critique.json by request_critique); records come from check_records, not from a file",
+   "failures": 8,
+   "builds": 7
+  },
+  {
+   "id": "finish_order",
+   "problem": "finish called before the closing steps ran on the current inputs",
+   "fix": "after the last input change run check_model, assess_assumptions, run_sensitivity, request_critique and update the workflow nodes to validated; then write report.md and call finish",
+   "failures": 9,
+   "builds": 6
+  },
+  {
+   "id": "workflow_fields",
+   "problem": "workflow nodes sent with missing or misnamed fields",
+   "fix": "send every node with node_id, node_type, stage, depends_on (list), inputs and outputs (mappings), validation_policy, status; skip_reason (>= 30 characters) only for a skipped optional node",
+   "failures": 80,
+   "builds": 5
+  },
+  {
+   "id": "separation_energy",
+   "problem": "separation units with unbalanced or unphysical streams, or energy below the ideal minimum",
+   "fix": "use unitops.separator_energy with a feed and outlets whose components balance and whose mole fractions are >= 0 and sum to 1; outlets of a pressure-driven separator do not leave above the feed pressure",
+   "failures": 10,
+   "builds": 5
+  },
+  {
+   "id": "flowsheet_species",
+   "problem": "flowsheet streams carrying heat, utilities or solids, or species keys that are names instead of formulas",
+   "fix": "streams carry chemical species only, keyed by formula; heat, cooling, fuel and catalyst moves are unit fields (duties, recovered_heat_GJ_per_t), not streams; purge/vent/recycle are stream names, never species keys",
+   "failures": 6,
+   "builds": 5
+  },
+  {
+   "id": "reaction_heat",
+   "problem": "reactor heat duty with the wrong sign or magnitude",
+   "fix": "derive the duty from the reaction enthalpy at reactor temperature times the extent per t product (negative when heat is removed); an endothermic reactor needs fired or purchased heat at least equal to the duty",
+   "failures": 6,
+   "builds": 5
+  },
+  {
+   "id": "compressor_direction",
+   "problem": "compressors whose inlet pressure is not below the outlet",
+   "fix": "set P_in_bar from the actual upstream stream (the basis feed state for a boundary feed); drop the compressor or use a let-down when the feed is already above the required pressure",
+   "failures": 4,
+   "builds": 4
+  },
+  {
+   "id": "basis_evidence",
+   "problem": "basis values without the value/unit/evidence structure or with incomplete evidence",
+   "fix": "write every basis number as {'value', 'unit', 'evidence'}; published/measured evidence needs a URL/DOI and an exact location, assumptions need low and high around the value",
+   "failures": 4,
+   "builds": 4
+  },
+  {
+   "id": "workflow_modules",
+   "problem": "workflow nodes naming unknown modules, unknown node ids, or skipping mandatory nodes",
+   "fix": "take module_id and module_version from list_modules (or experimental:<name>); revise only existing node_ids; mandatory node types (evidence, basis, flowsheet, model_check, interface_check, independent_validation, report) stay",
+   "failures": 13,
+   "builds": 3
+  },
+  {
+   "id": "infeasible_point",
+   "problem": "no feasible operating point found for some records",
+   "fix": "search the operating point inside declared bounds that respect equilibrium; when none exists, raise naming the bound or constraint that failed, so the record can be traced",
+   "failures": 11,
+   "builds": 3
+  },
+  {
+   "id": "capital_units",
+   "problem": "equipment capital per kW far outside the range for its type",
+   "fix": "check kW against MW, per unit against total, and the cost year; scale source costs with unitops.scaled_capex",
+   "failures": 9,
+   "builds": 3
+  },
+  {
+   "id": "model_code_error",
+   "problem": "model.py raising Python errors (undefined names, missing keys)",
+   "fix": "after every edit run reference() once; rewrite whole functions instead of patching variable names",
+   "failures": 6,
+   "builds": 3
+  },
+  {
+   "id": "finish_report",
+   "problem": "report.md missing required warnings or uncertainties",
+   "fix": "copy every WARNING text from check_model and every open uncertainty from evidence_debt.json into report.md",
+   "failures": 4,
+   "builds": 3
+  },
+  {
+   "id": "timeout",
+   "problem": "fixed tools timing out on slow model code",
+   "fix": "vectorise or cache inside plant_cost, use fewer grid points or solver iterations; check_model and sensitivity call it many times",
+   "failures": 3,
+   "builds": 2
+  },
+  {
+   "id": "cooling_utility",
+   "problem": "cooling duty counted as purchased energy, or cooling water used below its reach",
+   "fix": "use unitops.cooling_utility: only fan/pump/refrigeration power is purchased; below ambient + approach use refrigeration",
+   "failures": 3,
+   "builds": 2
+  },
+  {
+   "id": "compressor_power",
+   "problem": "compressor power outside the thermodynamic bounds",
+   "fix": "compute compressors with unitops.compressor from kmol_per_t, T_in_K, P_in_bar, P_out_bar (staged with intercooling); purchased energy = power / primary efficiency",
+   "failures": 2,
+   "builds": 2
+  },
+  {
+   "id": "basis_feeds",
+   "problem": "species entering at the boundary without a basis feed entry",
+   "fix": "every species on a stream from 'boundary' needs basis.feeds.<formula> with T_K, P_bar and purity_mol_frac",
+   "failures": 2,
+   "builds": 2
+  },
+  {
+   "id": "capital_basis",
+   "problem": "capital counted twice or plant-level costs not scaled to capacity",
+   "fix": "apply installation factors once; plant-level costs: state source cost, source capacity and exponent, scale to the model capacity, and keep the shares of one plant cost <= 1",
+   "failures": 2,
+   "builds": 2
+  },
+  {
+   "id": "flowsheet_graph",
+   "problem": "unit inlet/outlet lists not matching the streams, or checklist entries incomplete",
+   "fix": "list in each unit exactly the streams whose 'to'/'from' is that unit; give every checklist category either {'included': [units]} or {'excluded': reason of >= 40 characters}",
+   "failures": 1,
+   "builds": 1
+  }
+ ]
+}

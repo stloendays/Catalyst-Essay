@@ -98,7 +98,14 @@ def reactor_process(model, out, flow):
             sides.append(atoms)
         for el in set(sides[0]) | set(sides[1]):
             a, b = (s.get(el, 0) for s in sides)
-            c.require(abs(a-b) <= .01*max(abs(a), abs(b), 1e-12), 'reactor outlet element imbalance: '+el)
+            if abs(a-b) > .01*max(abs(a), abs(b), 1e-12):
+                # A16: amounts and the species with the largest in-out differences of this element
+                per = [(s, scalar(r['inlet_kmol_per_t'].get(s, 0))*formula_elements(s).get(el, 0),
+                        scalar(r['outlet_kmol_per_t'].get(s, 0))*formula_elements(s).get(el, 0))
+                       for s in set(r['inlet_kmol_per_t']) | set(r['outlet_kmol_per_t']) if formula_elements(s).get(el)]
+                per.sort(key=lambda x: -abs(x[2]-x[1]))
+                c.require(False, f'reactor outlet element imbalance: {el} (in {a:.4g}, out {b:.4g} kmol {el}/t; largest '
+                                 'species differences: ' + ', '.join(f'{s} {y-x:+.4g}' for s, x, y in per[:3]) + ')')
         for reason in extent_problems(model.REACTION, r):
             c.blocks.append(reason)
         eq = equilibrium_conversion(nu, model.REACTION['key'], r['feed_mol_frac'], r['T_K'], r['P_bar'])

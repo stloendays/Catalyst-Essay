@@ -43,6 +43,35 @@ WAIT_ON_LIMIT = os.environ.get("LLM_WAIT_ON_LIMIT") == "1"
 MAX_WAIT_S = 6 * 3600
 DEFAULT_MODEL = "gpt-5.6-sol"   # served by GPT-个人 (ChatGPT account: list input only); 邪修gpt serves plain "gpt-5.6"
 EXHAUSTED_WORDS = ("quota", "credit", "insufficient", "balance", "billing", "exhaust", "not supported", "余额", "额度", "用完")
+# A16 (user 2026-11-23): wall-clock seconds during which at least one call waited for a usage-limit reset or for the
+# first route (parallel extraction threads waiting together count once); the run ledgers subtract them, so wall time
+# counts working time only
+import threading
+WAITED_S = 0.0
+_WAIT_LOCK = threading.Lock()
+_WAITERS = 0
+_WAIT_T0 = 0.0
+
+
+def waited_s() -> float:
+    """Waiting seconds so far, including a wait in progress."""
+    with _WAIT_LOCK:
+        return WAITED_S + ((time.time() - _WAIT_T0) if _WAITERS else 0.0)
+
+
+def wait_s(seconds: float) -> None:
+    global WAITED_S, _WAITERS, _WAIT_T0
+    with _WAIT_LOCK:
+        if _WAITERS == 0:
+            _WAIT_T0 = time.time()
+        _WAITERS += 1
+    try:
+        time.sleep(max(0.0, float(seconds)))
+    finally:
+        with _WAIT_LOCK:
+            _WAITERS -= 1
+            if _WAITERS == 0:
+                WAITED_S += time.time() - _WAIT_T0
 
 
 def api_yes_key(model: str, credential: str | None = None) -> str | None:
@@ -114,7 +143,7 @@ def wait_for_reset(err) -> bool:
     if wait is None or not 0 < wait <= MAX_WAIT_S:
         return False
     print(f"  usage limit reached; waiting {wait / 60:.0f} min for the reset", flush=True)
-    time.sleep(wait)
+    wait_s(wait)
     return True
 
 
@@ -196,7 +225,7 @@ class Router:
             return False
         if wait > 0:
             print(f"  fallback {self.client._route} unavailable; waiting {wait / 60:.0f} min for {self.first}", flush=True)
-            time.sleep(wait)
+            wait_s(wait)
         return self._back_to_first()
 
     def before_call(self) -> None:
@@ -208,7 +237,7 @@ class Router:
         if capped and time.time() < t:
             wait = t - time.time() + 30
             print(f"  advisor cap {ADVISOR_CAP_USD:.0f} USD reached; waiting {wait / 60:.0f} min for {self.first}", flush=True)
-            time.sleep(wait)
+            wait_s(wait)
         if time.time() >= t:
             self._back_to_first()
 

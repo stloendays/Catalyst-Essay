@@ -115,7 +115,8 @@ import strategies as sg  # noqa: E402
 from lean_mode import LEAN_TOOLS, METHOD_LEAN, LeanMixin  # noqa: E402
 from build_mode import usd_of  # noqa: E402
 from build_mode import (AGENT_ROOT, BUILD_TOOLS, METHOD_BUILD, METHOD_BUILD_V33, METHOD_BUILD_V331, STAGES, BuildMixin, ATOMIC_TOOLS,  # noqa: E402
-                        ATOMIC_PROMPT, stage_handoff, lean_tools)
+                        ATOMIC_PROMPT, stage_handoff, lean_tools, feedback_on)
+import feedback  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 
 
@@ -171,7 +172,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         led = dict(status=status, reaction=self.reaction, model=self.model, route=getattr(getattr(self, "router", None), "client", None) and self.router.client._route,
                    extract_model=getattr(self, "extract_model", None), extract_route=getattr(self, "extract_route", None),
                    start=self.start_iso, now=datetime.now().isoformat(timespec="seconds"),
-                   wall_minutes=round((time.time() - self.t0) / 60, 1), tokens=self.tok,
+                   # A16: wall_minutes is working time; waits for usage-limit resets are reported separately
+                   wall_minutes=round((time.time() - self.t0 - llm_route.waited_s()) / 60, 1),
+                   wait_minutes=round(llm_route.waited_s() / 60, 1), elapsed_minutes=round((time.time() - self.t0) / 60, 1),
+                   tokens=self.tok,
                    tokens_total=sum(v for k, v in self.tok.items() if "calls" not in k and "cached" not in k),
                    tool_seconds={k: round(v, 1) for k, v in self.tool_time.items()},
                    reveal_budget=getattr(self, "budget", None), reveal_spent=getattr(self, "spent", None),
@@ -594,7 +598,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             for c in calls:
                 self._call_id = c.call_id
                 args = json.loads(c.arguments or "{}")
-                t = time.time()
+                t, w0 = time.time(), llm_route.waited_s()
                 allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
                            if self.build and lean_chem.enabled(self) else None)
                 if allowed is not None and c.name not in allowed:
@@ -634,7 +638,13 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                                  "make them faster (vectorise, cache solutions, fewer grid points or solver iterations) and call it again")
                     except Exception as e:  # noqa: BLE001
                         out_s = f"ERROR {type(e).__name__}: {str(e)[:500]}"
-                dt = time.time() - t
+                        if self.build and feedback_on(self):
+                            # A16: file, line, last frames, producer of a missing file/key, the tool's fixed hint
+                            out_s += feedback.explain_exception(e, self.ws)
+                            key = TOOL_HINTS.get(c.name)
+                            if key:
+                                out_s += chr(10) + "required format: " + json.dumps(feedback.CHECK_HINTS[key], ensure_ascii=False)
+                dt = time.time() - t - (llm_route.waited_s() - w0)       # A16: without quota waits
                 self.tool_time[c.name] = self.tool_time.get(c.name, 0) + dt
                 if len(out_s) > MAX_OUT:
                     out_s = out_s[:MAX_OUT] + f"\n...[truncated {len(out_s) - MAX_OUT} chars]"
@@ -791,7 +801,9 @@ def run_with_deadline(fn, seconds):
 
 
 _COMPACTED = set()
-MAX_USD_PER_BUILD = 60.0   # A8 (2026-11-14): hard per-build spend cap, list-price basis
+MAX_USD_PER_BUILD = 80.0   # A8 (2026-11-14) 60 USD; A16 (user 2026-11-23) 80 USD: hard per-build spend cap, list-price basis
+TOOL_HINTS = {"plan_workflow": "workflow", "revise_workflow": "workflow", "record_decision": "decisions",
+              "submit_flowsheet": "flowsheet", "check_atomic": "atomic"}   # A16: fixed format hint on a tool exception
 BUDGET_WARN = 0.85         # at 85 % of the cap the agent is told to write the report and finish
 # A9 (2026-11-14): observation masking with batched eviction. Only the last KEEP_FULL_TURNS tool outputs stay in full (SWE-agent
 # keeps the last 5 observations; Lindenbauer et al. 2025, "The Complexity Trap", arXiv 2508.21433: masking old observations

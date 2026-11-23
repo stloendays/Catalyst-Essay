@@ -70,8 +70,15 @@ import design_opt
 import registry
 import interfaces
 import workflow
+import feedback
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
+FEEDBACK_AMENDMENT = "A16"     # user 2026-11-23: located errors, per-check hints, check history, dev-set common problems
+
+
+def feedback_on(h):
+    """A16 feedback for builds started with amendment A16 or later (older workspaces replay unchanged)."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= FEEDBACK_AMENDMENT
 CRITIC_MODEL = "gpt-5.6-luna"   # user 2026-11-13: the critic is a different model from the builder
 AGENT_ROOT = Path(r"D:\agent_runs")
 STAGES = ["search", "screening", "download_ocr", "extraction", "mechanism_kinetics", "reactor_flowsheet", "parameters",
@@ -279,8 +286,9 @@ class BuildMixin:
         vp = self.ws / "build_version.json"
         if not vp.exists():
             version = "V2-flowsheet-physics" if (self.ws / "model.py").exists() else BUILD_MODE_VERSION
-            vp.write_text(json.dumps({"version": version}), encoding="utf-8")
+            vp.write_text(json.dumps({"version": version, "amendment": FEEDBACK_AMENDMENT}), encoding="utf-8")
         self.build_version = json.loads(vp.read_text(encoding="utf-8"))["version"]
+        self.amendment = json.loads(vp.read_text(encoding="utf-8")).get("amendment", "")
         if self.build_version.startswith("V3") and (HERE / "prices.json").exists():
             import shutil
             shutil.copyfile(HERE / "prices.json", self.ws / "prices.json")   # fixed price table: the agent cites, never sets
@@ -298,10 +306,14 @@ class BuildMixin:
     # ---------------- ledger
     def _close_stage(self):
         now = time.time()
+        route = sys.modules.get("llm_route")
+        waited = route.waited_s() if route and hasattr(route, "waited_s") else 0.0
+        stage_wait = waited - getattr(self, "stage_wait0", 0.0)       # A16: quota waits are not stage working time
+        self.stage_wait0 = waited
         d = {k: self.tok[k] - self.stage_tok0.get(k, 0) for k in self.tok}
         usd = usd_of(d)
         self.stage_rows.append(dict(stage=self.stage, start=datetime.fromtimestamp(self.stage_t0).isoformat(timespec="seconds"),
-                                    wall_s=round(now - self.stage_t0, 1), agent_in=d["agent_in"], agent_out=d["agent_out"],
+                                    wall_s=round(now - self.stage_t0 - stage_wait, 1), wait_s=round(stage_wait, 1), agent_in=d["agent_in"], agent_out=d["agent_out"],
                                     extract_in=d["extract_in"], extract_out=d["extract_out"], critic_in=d.get("critic_in", 0), critic_out=d.get("critic_out", 0),
                                     search_in=d.get("search_in", 0), search_out=d.get("search_out", 0), usd_gpt55=round(usd, 3)))
         with open(self.ws / "stage_ledger.csv", "w", newline="", encoding="utf-8") as f:
@@ -321,7 +333,15 @@ class BuildMixin:
                 self.reset_pending = stage
         getattr(self, "stage_notes", []).append(f"{stage}: {note[:400]}")
         self.log({"stage": stage, "note": note[:300]})
-        return json.dumps(dict(stage=stage))
+        out = dict(stage=stage)
+        if feedback_on(self) and stage in feedback.MODEL_STAGES and not getattr(self, "common_problems_shown", False):
+            # A16: development-set common problems, shown once at the first modeling stage
+            text = feedback.common_problems()
+            if text:
+                out["common_problems"] = text
+                self.common_problems_shown = stage
+                self.log({"common_problems_shown": stage})
+        return json.dumps(out)
 
     def b_web_search(self, query):
         """A15: web search through a separate request with no build history. The search request's actions, sources and
@@ -408,7 +428,13 @@ class BuildMixin:
         self.flowsheet_sha256 = None
         if failures:
             self.log({"flowsheet_rejected": failures, "time": datetime.now().isoformat()})
-            return json.dumps(dict(passed=False, failures=failures))
+            res = dict(passed=False, failures=failures)
+            if feedback_on(self):          # A16: per-check hint and history
+                grouped = {}
+                for f in failures:
+                    grouped.setdefault("basis" if f.startswith("basis") else "flowsheet", []).append(f)
+                res.update(self._review("submit_flowsheet", grouped))
+            return json.dumps(res)
         flowsheet = json.loads(path.read_text(encoding="utf-8"))
         rows = [flowsheet["diagram"], "", "| Unit | Type | Purpose | Inlets | Outlets |",
                 "| --- | --- | --- | --- | --- |"]
@@ -565,6 +591,8 @@ class BuildMixin:
             flow_fail.insert(0, "flowsheet changed: pass submit_flowsheet again")
         if flow_fail:
             res = dict(passed=False, failures={"flowsheet": flow_fail[:5]})
+            if feedback_on(self):
+                res.update(self._review("check_model", res["failures"]))
             (self.ws / "model_check.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
             return json.dumps(res)
         flowsheet = json.loads(fp.read_text(encoding="utf-8"))
@@ -574,7 +602,12 @@ class BuildMixin:
             key, product = m.REACTION["key"], m.REACTION["product"]
             stoich_min = m.REACTION["MW"][key] / m.REACTION["MW"][product]
         except Exception as e:  # noqa: BLE001
-            return json.dumps(dict(passed=False, error=f"{type(e).__name__}: {str(e)[:400]}"))
+            res = dict(passed=False, error=f"{type(e).__name__}: {str(e)[:400]}")
+            if feedback_on(self):          # A16: location, call chain, producer of a missing file/key; history
+                res["error"] += feedback.explain_exception(e, self.ws)
+                res.update(self._review("check_model", {"error": [f"{type(e).__name__}: {str(e)[:200]}"]}))
+            return json.dumps(res)
+        first_exc = None
         recs = self._records()
         fails = {k: [] for k in ("finite_positive", "parts_sum", "conversion_range", "stoichiometry", "monotone_selectivity",
                                  "monotone_activity", "deterministic", "exception", "physics")}
@@ -610,7 +643,9 @@ class BuildMixin:
                 if not (0 < x <= 1):
                     fails["conversion_range"].append(tag)
                 if out["balances"]["key_feed_t_per_t"] < 0.99 * stoich_min:
-                    fails["stoichiometry"].append(tag)
+                    # A16: value against the minimum
+                    fails["stoichiometry"].append(f"{tag}: key_feed_t_per_t {out['balances']['key_feed_t_per_t']:.4g} < "
+                                                  f"stoichiometric minimum {stoich_min:.4g} t {key}/t {product}")
                 for k in ("energy_GJ_per_t", "capex_usd", "capacity_t_per_y"):
                     v = out["balances"].get(k)
                     if v is None or not math.isfinite(v) or v < 0:
@@ -624,6 +659,8 @@ class BuildMixin:
                         fails["deterministic"].append(tag)
             except Exception as e:  # noqa: BLE001
                 fails["exception"].append(f"{'reference' if rec is None else rec['paper']}: {type(e).__name__}: {str(e)[:120]}")
+                if first_exc is None and feedback_on(self):
+                    first_exc = feedback.explain_exception(e, self.ws).strip()
         # sources.csv: provenance gate (AI-BUILD-PDH-V1 amendment A1)
         sp = self.ws / "sources.csv"
         src_fail = []
@@ -680,11 +717,15 @@ class BuildMixin:
                 (self.ws/name).write_text(json.dumps(artifact, indent=1), encoding='utf-8')
             res['coverage'] = hybrid_coverage[0]['coverage'] if hybrid_coverage else {}
             res['warnings'] = sorted({w for r in hybrid_coverage+hybrid_interfaces for w in r['warnings']})
+        if feedback_on(self):          # A16: fixed hint per check, fixed/new/still-failing, source after 3 failures
+            if first_exc:
+                res["exception_location"] = first_exc
+            res.update(self._review("check_model", res.get("failures", {})))
         res["input_fingerprint"] = self._fingerprint()
         if self.build_version >= "V3.3.1":
             write_ledgers(self.ws, ref)
         (self.ws / "model_check.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
-        return json.dumps(res, default=str)
+        return json.dumps(slim_for_agent(res) if feedback_on(self) else res, default=str)
 
     # ---------------- analysis with the agent's model and the NCE metrics
     def b_run_analysis(self):
@@ -741,6 +782,17 @@ class BuildMixin:
 
     def finish_build(self):
         self._close_stage()
+
+    def _review(self, tool, failures):
+        """A16: annotate failures with the fixed hint of their check and their status against the previous check."""
+        r = feedback.review(self.ws, tool, failures)
+        out = {"failures": r["items"]} if r["items"] else {}
+        if r.get("help"):
+            out["help"] = r["help"]
+        out["fixed_since_last_check"] = r["fixed"]
+        if r.get("source"):
+            out["source_of_repeated_failures"] = r["source"]
+        return out
 
     def _is_v3(self):
         if hasattr(self, "build_version"):
@@ -1040,6 +1092,26 @@ def write_ledgers(directory, out):
                 w.writerows(rows)
 
 
+AGENT_OUTPUT_LIMIT = 6800      # the runner cuts tool outputs at MAX_OUT = 7000 characters
+
+
+def slim_for_agent(res, limit=AGENT_OUTPUT_LIMIT):
+    """A16: keep the check result inside the tool-output limit; model_check.json keeps everything. Steps, in order:
+    hints reduced to their legal values, reference details dropped, at most 3 items per check."""
+    text = json.dumps(res, default=str)
+    if len(text) <= limit:
+        return res
+    out = dict(res, note="output shortened to fit; the full result with every hint and item is in model_check.json (read_file)")
+    if out.get("help"):
+        out["help"] = {k: v.get("legal", v) if isinstance(v, dict) else v for k, v in out["help"].items()}
+    if len(json.dumps(out, default=str)) > limit:
+        out.pop("reference", None)
+    if len(json.dumps(out, default=str)) > limit and isinstance(out.get("failures"), dict):
+        out["failures"] = {k: (v[:3] + [f"... {len(v) - 3} more in model_check.json"] if isinstance(v, list) and len(v) > 3 else v)
+                           for k, v in out["failures"].items()}
+    return out
+
+
 def stage_handoff(h, stage):
     """Condensed state that replaces the conversation history when a milestone stage starts (V3.3). Deterministic: stage
     notes, workspace files, gate status and recorded decisions; the agent re-reads any file it needs."""
@@ -1079,7 +1151,9 @@ def stage_handoff(h, stage):
     return ("Context reset at the start of stage " + stage + ": the earlier conversation was condensed to save tokens; the "
             "full record is in the workspace files. Continue from here." + nl + "Stage notes so far:" + nl + "- " + notes + nl
             + "Decisions recorded:" + nl + "- " + dec + nl + "Gate status: " + json.dumps(status, ensure_ascii=False) + nl
-            + "Workspace files: " + listing + nl + "Read the files you need (read_file) before editing them.")
+            + "Workspace files: " + listing + nl + "Read the files you need (read_file) before editing them."
+            # A16: the common-problems list shown by set_stage of this same stage survives the reset
+            + ((nl + feedback.common_problems()) if feedback_on(h) and getattr(h, "common_problems_shown", None) == stage else ""))
 
 
 def parse_equation(text):

@@ -1,0 +1,28 @@
+# 开发集常见问题与修法（A16，2026-11-23）
+
+来源：只读开发集（甲烷化 ch4_*、丙烷脱氢 pdh_*）23 次建模的 trace，按问题类别统计失败的工具调用。不读任何盲测运行。问题和修法按单元类型、字段和工具写，不含具体反应、催化剂或工厂。
+
+AI 第一次进入建模阶段（reactor_flowsheet、parameters 或 model_code）时看到下面这份清单（英文原文见 dev_common_problems.json）。
+
+| # | 类别 | 出现次数 | 涉及建模次数 | 问题 | 修法 |
+|---:|---|---:|---:|---|---|
+| 1 | sources_file | 17 | 11 | sources.csv missing, misplaced or with rows that break the type rules | write sources.csv at the workspace top level with columns parameter,value,unit,type,source,location,low,high; types measured/published need URL/DOI and location, assumption needs low and high, prices are type price_table |
+| 2 | file_names | 8 | 7 | reading files that no tool writes or before their tool ran | read only files listed by workspace_digest; each output file is written by one tool (for example evidence_debt.json by assess_assumptions, critique.json by request_critique); records come from check_records, not from a file |
+| 3 | finish_order | 9 | 6 | finish called before the closing steps ran on the current inputs | after the last input change run check_model, assess_assumptions, run_sensitivity, request_critique and update the workflow nodes to validated; then write report.md and call finish |
+| 4 | workflow_fields | 80 | 5 | workflow nodes sent with missing or misnamed fields | send every node with node_id, node_type, stage, depends_on (list), inputs and outputs (mappings), validation_policy, status; skip_reason (>= 30 characters) only for a skipped optional node |
+| 5 | separation_energy | 10 | 5 | separation units with unbalanced or unphysical streams, or energy below the ideal minimum | use unitops.separator_energy with a feed and outlets whose components balance and whose mole fractions are >= 0 and sum to 1; outlets of a pressure-driven separator do not leave above the feed pressure |
+| 6 | flowsheet_species | 6 | 5 | flowsheet streams carrying heat, utilities or solids, or species keys that are names instead of formulas | streams carry chemical species only, keyed by formula; heat, cooling, fuel and catalyst moves are unit fields (duties, recovered_heat_GJ_per_t), not streams; purge/vent/recycle are stream names, never species keys |
+| 7 | reaction_heat | 6 | 5 | reactor heat duty with the wrong sign or magnitude | derive the duty from the reaction enthalpy at reactor temperature times the extent per t product (negative when heat is removed); an endothermic reactor needs fired or purchased heat at least equal to the duty |
+| 8 | compressor_direction | 4 | 4 | compressors whose inlet pressure is not below the outlet | set P_in_bar from the actual upstream stream (the basis feed state for a boundary feed); drop the compressor or use a let-down when the feed is already above the required pressure |
+| 9 | basis_evidence | 4 | 4 | basis values without the value/unit/evidence structure or with incomplete evidence | write every basis number as {'value', 'unit', 'evidence'}; published/measured evidence needs a URL/DOI and an exact location, assumptions need low and high around the value |
+| 10 | workflow_modules | 13 | 3 | workflow nodes naming unknown modules, unknown node ids, or skipping mandatory nodes | take module_id and module_version from list_modules (or experimental:<name>); revise only existing node_ids; mandatory node types (evidence, basis, flowsheet, model_check, interface_check, independent_validation, report) stay |
+| 11 | infeasible_point | 11 | 3 | no feasible operating point found for some records | search the operating point inside declared bounds that respect equilibrium; when none exists, raise naming the bound or constraint that failed, so the record can be traced |
+| 12 | capital_units | 9 | 3 | equipment capital per kW far outside the range for its type | check kW against MW, per unit against total, and the cost year; scale source costs with unitops.scaled_capex |
+| 13 | model_code_error | 6 | 3 | model.py raising Python errors (undefined names, missing keys) | after every edit run reference() once; rewrite whole functions instead of patching variable names |
+| 14 | finish_report | 4 | 3 | report.md missing required warnings or uncertainties | copy every WARNING text from check_model and every open uncertainty from evidence_debt.json into report.md |
+| 15 | timeout | 3 | 2 | fixed tools timing out on slow model code | vectorise or cache inside plant_cost, use fewer grid points or solver iterations; check_model and sensitivity call it many times |
+| 16 | cooling_utility | 3 | 2 | cooling duty counted as purchased energy, or cooling water used below its reach | use unitops.cooling_utility: only fan/pump/refrigeration power is purchased; below ambient + approach use refrigeration |
+| 17 | compressor_power | 2 | 2 | compressor power outside the thermodynamic bounds | compute compressors with unitops.compressor from kmol_per_t, T_in_K, P_in_bar, P_out_bar (staged with intercooling); purchased energy = power / primary efficiency |
+| 18 | basis_feeds | 2 | 2 | species entering at the boundary without a basis feed entry | every species on a stream from 'boundary' needs basis.feeds.<formula> with T_K, P_bar and purity_mol_frac |
+| 19 | capital_basis | 2 | 2 | capital counted twice or plant-level costs not scaled to capacity | apply installation factors once; plant-level costs: state source cost, source capacity and exponent, scale to the model capacity, and keep the shares of one plant cost <= 1 |
+| 20 | flowsheet_graph | 1 | 1 | unit inlet/outlet lists not matching the streams, or checklist entries incomplete | list in each unit exactly the streams whose 'to'/'from' is that unit; give every checklist category either {'included': [units]} or {'excluded': reason of >= 40 characters} |
