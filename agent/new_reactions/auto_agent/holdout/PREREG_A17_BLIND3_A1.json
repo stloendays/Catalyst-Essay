@@ -1,0 +1,9 @@
+{
+ "id": "A17-BLIND3-A1",
+ "written": "2026-11-24T02:25:19",
+ "amends": "PREREG_A17_BLIND3.json",
+ "change": "Amendment A1 to PREREG_A17_BLIND3.json (2026-11-24), written before any build output was evaluated. nh3dec_a17_r1 ended at 02:19:43 with a Python error, not a machine interruption: after a 192-min wait for the 5-hour personal quota window (resets 02:10), the run reached atomic_model and hit HTTP 429 usage_limit_reached on the weekly window (limit_window_minutes 10080, resets_at 1795938092 = 2026-11-29 15:41, resets_in_seconds ~480000). That reset lies beyond the frozen MAX_WAIT_S of 6 h in llm_route.wait_for_reset, so respond() raised RuntimeError('LLM call failed 4 times') from build_mode.b_web_search (trace.jsonl lines 237-250; stdout traceback runner.py:876 -> 564 -> 231). Launcher log: exit 1 at 02:20:02. Windows System log from 21:50 on 11-23: no Kernel-Power 41/506/42, no EventLog 6008 after the last trace record; the WER 1001 entries (23:37, 00:08) predate the end of the run and it kept writing trace records after them. The agent had produced output (93 agent calls, flowsheet, model.py, model_check not passed on 351 records, 26.22 USD list-equivalent), so this is a failed run: it keeps its place among the 3 nh3dec runs and is not repeated.",
+ "failed": [
+  "nh3dec_a17_r1"
+ ]
+}
