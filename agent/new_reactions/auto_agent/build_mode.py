@@ -71,14 +71,31 @@ import registry
 import interfaces
 import workflow
 import feedback
+import a17_tools
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A16"     # user 2026-11-23: located errors, per-check hints, check history, dev-set common problems
+FEEDBACK_AMENDMENT = "A17"     # amendment stamped on new builds; A16 feedback and A17 token tools are on from these values
+A16, A17 = "A16", "A17"
 
 
 def feedback_on(h):
     """A16 feedback for builds started with amendment A16 or later (older workspaces replay unchanged)."""
-    return registry.enabled(h) and getattr(h, "amendment", "") >= FEEDBACK_AMENDMENT
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A16
+
+
+def a17_on(h):
+    """A17 token tools (lookup_api, lookup_price, replace_function, several calls per reply) for builds stamped A17+."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A17
+
+
+def modeling_brief(h):
+    """Shown once at the first modeling stage: A16 common problems and, from A17, the library card."""
+    parts = [feedback.common_problems()] if feedback_on(h) else []
+    if a17_on(h):
+        parts.append(a17_tools.api_card())
+    return (chr(10) * 2).join(p for p in parts if p)
+
+
 CRITIC_MODEL = "gpt-5.6-luna"   # user 2026-11-13: the critic is a different model from the builder
 AGENT_ROOT = Path(r"D:\agent_runs")
 STAGES = ["search", "screening", "download_ocr", "extraction", "mechanism_kinetics", "reactor_flowsheet", "parameters",
@@ -252,6 +269,16 @@ def _tool(name, description, fields=None):
 
 _str = {"type": "string"}
 
+A17_TOOLS = [
+    _tool("lookup_api", "Signature and documentation of one library function (unitops, unitops_equipment, physics_gate, "
+          "mkm_solver), e.g. 'compressor' or 'unitops.compressor'; '' returns the compact card of all.", dict(name=_str)),
+    _tool("lookup_price", "One price-table item (e.g. 'electricity') with value, unit, range, source and the exact "
+          "sources.csv row that cites it.", dict(item=_str)),
+    _tool("replace_function", "Replace one top-level function, class, Class.method or assignment (e.g. PARAMS) in a "
+          "workspace .py file with code (the whole new definition); a new name is appended; the file must still parse.",
+          dict(path=_str, name=_str, code=_str)),
+]
+
 
 def usd_of(tok):
     """Spend at the gpt-5.5 list price (5 USD per M input, 30 per M output) over agent, extraction, critic and (A15)
@@ -335,10 +362,12 @@ class BuildMixin:
         self.log({"stage": stage, "note": note[:300]})
         out = dict(stage=stage)
         if feedback_on(self) and stage in feedback.MODEL_STAGES and not getattr(self, "common_problems_shown", False):
-            # A16: development-set common problems, shown once at the first modeling stage
-            text = feedback.common_problems()
+            # A16: development-set common problems (A17: plus the library card), shown once at the first modeling stage
+            text = modeling_brief(self)
             if text:
-                out["common_problems"] = text
+                # delivered as the next message (not cut at the 7000-character tool-output limit)
+                self.pending_brief = text
+                out["note"] = "common problems of earlier builds and the library card follow in the next message"
                 self.common_problems_shown = stage
                 self.log({"common_problems_shown": stage})
         return json.dumps(out)
@@ -448,6 +477,19 @@ class BuildMixin:
         self.flowsheet_ok_time = datetime.now().isoformat()
         self.log({"flowsheet_submitted": self.flowsheet_sha256[:16], "time": self.flowsheet_ok_time})
         return json.dumps(dict(passed=True, failures=[], sha256=self.flowsheet_sha256[:16]))
+
+    def b_lookup_api(self, name):
+        return a17_tools.lookup_api(name)
+
+    def b_lookup_price(self, item):
+        return a17_tools.lookup_price(item, self.ws / "prices.json")
+
+    def b_replace_function(self, path, name, code):
+        if Path(path).name.lower() == "model.py" and not getattr(self, "flowsheet_ok_time", None):
+            return "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet"
+        out = a17_tools.replace_function(self.path(path), name, code)
+        check = getattr(self, "_model_import_check", None)
+        return out + (check() if check else "")
 
     def b_write_file(self, path, content):
         if Path(path).name.lower() == "model.py" and not getattr(self, "flowsheet_ok_time", None):
@@ -1153,7 +1195,7 @@ def stage_handoff(h, stage):
             + "Decisions recorded:" + nl + "- " + dec + nl + "Gate status: " + json.dumps(status, ensure_ascii=False) + nl
             + "Workspace files: " + listing + nl + "Read the files you need (read_file) before editing them."
             # A16: the common-problems list shown by set_stage of this same stage survives the reset
-            + ((nl + feedback.common_problems()) if feedback_on(h) and getattr(h, "common_problems_shown", None) == stage else ""))
+            + ((nl + modeling_brief(h)) if feedback_on(h) and getattr(h, "common_problems_shown", None) == stage else ""))
 
 
 def parse_equation(text):

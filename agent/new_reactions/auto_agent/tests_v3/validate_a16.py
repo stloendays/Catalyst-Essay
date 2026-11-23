@@ -149,10 +149,13 @@ def t6_common(tmp):
     shipped = json.loads((A / "dev_common_problems.json").read_text(encoding="utf-8"))
     assert shipped["problems"] and "ch4_" in shipped["source"]
     s = Stub(tmp)
-    assert "common_problems" not in json.loads(s.b_set_stage("screening", "x"))
+    s.b_set_stage("screening", "x")
+    assert not getattr(s, "pending_brief", None)
     first = json.loads(s.b_set_stage("reactor_flowsheet", "x"))
-    assert first.get("common_problems", "").startswith("Common problems"), first
-    assert "common_problems" not in json.loads(s.b_set_stage("model_code", "x"))
+    assert "next message" in first.get("note", "") and s.pending_brief.startswith("Common problems"), first
+    s.pending_brief = None
+    s.b_set_stage("model_code", "x")
+    assert not s.pending_brief
     s2 = Stub(tmp / "s2")
     (tmp / "s2").mkdir()
     s2.b_set_stage("model_code", "x")                     # shown at a milestone stage: survives the context reset
@@ -161,7 +164,7 @@ def t6_common(tmp):
     old = Stub(tmp / "s3")
     (tmp / "s3").mkdir()
     old.amendment = ""                                    # A15 workspace: unchanged behaviour
-    assert json.loads(old.b_set_stage("reactor_flowsheet", "x")) == {"stage": "reactor_flowsheet"}
+    assert json.loads(old.b_set_stage("reactor_flowsheet", "x")) == {"stage": "reactor_flowsheet"} and not getattr(old, "pending_brief", None)
     assert not bm.feedback_on(old) and bm.feedback_on(s)
 
 

@@ -506,6 +506,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 from build_mode import hybrid_tools
                 tools = hybrid_tools(tools)
                 instructions += registry.PROMPT
+            from build_mode import a17_on, A17_TOOLS
+            if a17_on(self):                       # A17: token tools and several calls per reply
+                import a17_tools
+                tools = tools + A17_TOOLS
+                instructions += a17_tools.PROMPT
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -651,6 +656,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 items.append({"type": "function_call_output", "call_id": c.call_id, "output": out_s})
                 short = {k: (v if len(str(v)) < 200 else str(v)[:200] + "...") for k, v in args.items()}
                 self.log({"turn": turn, "tool": c.name, "args": short, "seconds": round(dt, 1), "output": out_s[:800]})
+            brief = getattr(self, "pending_brief", None)
+            if brief:                              # A16/A17: common problems + library card, outside the tool-output cut
+                items.append({"role": "user", "content": brief})
+                self.pending_brief = None
             self.write_ledger()
             if summary is not None:
                 break
@@ -711,7 +720,7 @@ def drop_holdout(holdout, results):
 # result cannot be forged (nh3dec_b6 turn 206, 2026-11-13: the agent wrote its own empty evidence_debt.json).
 SEALED_OUTPUTS = ("registry.py", "interfaces.py", "workflow.py", "interface_check.json", "module_coverage.json", "workflow_events.jsonl", "design_opt.json", "model_check.json", "evidence_debt.json", "critique.json", "sensitivity.json", "analysis.json",
                   "atomic_check.json", "three_optima.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "prices.json")
-AGENT_WRITERS = {"write_file", "run_python"}
+AGENT_WRITERS = {"write_file", "run_python", "replace_function"}   # A17: replace_function writes files too
 
 
 def seal_snapshot(ws):

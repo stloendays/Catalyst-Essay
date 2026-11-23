@@ -168,6 +168,7 @@ def skeleton(flow):
     return '\n'.join(lines) + '\n'
 
 ALWAYS = {'read_file', 'write_file', 'set_stage', 'finish', 'workspace_digest'}
+A17_ALWAYS = {'lookup_api', 'lookup_price', 'replace_function'}   # allowed in every stage; offered only to A17 builds
 LITERATURE = {'search_papers', 'screen_papers', 'download_papers', 'ocr_papers', 'extract_papers', 'check_records', 'extract_records'}
 MODEL = {'optimize_design', 'check_model', 'run_python', 'check_atomic', 'record_decision'}
 
@@ -187,7 +188,7 @@ def stage_allowed(stage, hybrid=False):
     if hybrid and stage in IDAES_STAGES:
         allowed.add('idaes_check')
     if hybrid:
-        allowed |= {'plan_workflow', 'revise_workflow'}
+        allowed |= {'plan_workflow', 'revise_workflow'} | A17_ALWAYS
         if stage in ('model_code', 'model_checks', 'atomic_model', 'feedback', 'reactor_flowsheet', 'analysis'):
             allowed |= {'list_modules', 'describe_module', 'validate_module', 'optimize_design'}
     if stage in ('search', 'screening', 'download_ocr', 'extraction'):
