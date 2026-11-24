@@ -142,7 +142,7 @@ def t5_gating(tmp):
     assert "Library card" not in off.pending_brief and "Common problems" in off.pending_brief
     assert {"lookup_api", "lookup_price", "replace_function"} <= lean_chem.stage_allowed("model_code", hybrid=True)
     assert [x["name"] for x in bm.A17_TOOLS] == ["lookup_api", "lookup_price", "replace_function"]
-    assert bm.FEEDBACK_AMENDMENT == "A17"
+    assert bm.FEEDBACK_AMENDMENT >= "A17"          # A18 builds keep the A17 tools
 
 
 def t6_generic():

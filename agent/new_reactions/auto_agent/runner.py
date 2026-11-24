@@ -115,8 +115,9 @@ import strategies as sg  # noqa: E402
 from lean_mode import LEAN_TOOLS, METHOD_LEAN, LeanMixin  # noqa: E402
 from build_mode import usd_of  # noqa: E402
 from build_mode import (AGENT_ROOT, BUILD_TOOLS, METHOD_BUILD, METHOD_BUILD_V33, METHOD_BUILD_V331, STAGES, BuildMixin, ATOMIC_TOOLS,  # noqa: E402
-                        ATOMIC_PROMPT, stage_handoff, lean_tools, feedback_on)
+                        ATOMIC_PROMPT, stage_handoff, lean_tools, feedback_on, a18_on)
 import feedback  # noqa: E402
+import a18_state  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 
 
@@ -180,6 +181,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                    tool_seconds={k: round(v, 1) for k, v in self.tool_time.items()},
                    reveal_budget=getattr(self, "budget", None), reveal_spent=getattr(self, "spent", None),
                    usd_cap=self.max_usd, usd_equivalent_at_gpt55_list_price=round(usd_of(self.tok), 2))
+        if self.build and a18_on(self):          # A18: why the run ended
+            led["stop_reason"] = getattr(self, "stop_reason", None)
+            led["feedback_usd"] = round(a18_state.feedback_usd(self, usd_of), 2)
         (self.ws / "ledger.json").write_text(json.dumps(led, indent=1), encoding="utf-8")
 
     def path(self, p):
@@ -511,6 +515,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 import a17_tools
                 tools = tools + A17_TOOLS
                 instructions += a17_tools.PROMPT
+            if a18_on(self):                       # A18: state file and feedback stop
+                instructions += a18_state.PROMPT
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -531,7 +537,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                                                  + json.dumps(plan, ensure_ascii=False) + "\nStart now."}]
         self.log({"start": self.reaction, "model": self.model})
         summary = None
-        budget_stop = budget_warned = False
+        budget_stop = budget_warned = a18_stop = False
         for turn in range(self.max_turns):
             self._turn = turn + 1
             if self.build and getattr(self, "reset_pending", None):
@@ -579,6 +585,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     hit = holdout_hit(getattr(self, "holdout", None), text)
                     if self.build and hit:
                         self.log({"turn": turn, "holdout_hit": hit, "where": "message"})
+                        self.stop_reason = "held-out source reached"
                         self.write_ledger("invalid: holdout leak")
                         print(f"stopped: agent message names a held-out source ({hit})")
                         return
@@ -587,6 +594,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     hit = holdout_hit(getattr(self, "holdout", None), str(getattr(o, "action", "")))
                     if self.build and hit:
                         self.log({"turn": turn, "holdout_hit": hit})
+                        self.stop_reason = "held-out source reached"
                         self.write_ledger("invalid: holdout leak")
                         print(f"stopped: web search reached a held-out source ({hit})")
                         return
@@ -594,6 +602,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 hit = holdout_hit(getattr(self, "holdout", None), c.arguments) if self.build else None
                 if hit:
                     self.log({"turn": turn, "holdout_hit": hit, "where": f"tool {c.name} arguments"})
+                    self.stop_reason = "held-out source reached"
                     self.write_ledger("invalid: holdout leak")
                     print(f"stopped: tool call {c.name} carries a held-out source ({hit})")
                     return
@@ -656,6 +665,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 items.append({"type": "function_call_output", "call_id": c.call_id, "output": out_s})
                 short = {k: (v if len(str(v)) < 200 else str(v)[:200] + "...") for k, v in args.items()}
                 self.log({"turn": turn, "tool": c.name, "args": short, "seconds": round(dt, 1), "output": out_s[:800]})
+                if self.build and a18_on(self):
+                    a18_state.after_tool(self, c.name)   # A18: run_state.json and feedback iterations
             brief = getattr(self, "pending_brief", None)
             if brief:                              # A16/A17: common problems + library card, outside the tool-output cut
                 items.append({"role": "user", "content": brief})
@@ -663,9 +674,19 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             self.write_ledger()
             if summary is not None:
                 break
+            if self.build and a18_on(self):
+                reason = a18_state.stop_reason(self, usd_of)
+                if reason:                         # A18: feedback stop, then the deterministic tools, no model call
+                    self.stop_reason = reason
+                    self.log({"turn": turn, "a18_stop": reason})
+                    self.log({"turn": turn, "a18_close": a18_state.close(self)})
+                    a18_stop = True
+                    break
         if self.build:
             self.finish_build()
-        self.write_ledger("finished" if summary is not None else "budget limit" if budget_stop else "turn limit")
+        if not getattr(self, "stop_reason", None):
+            self.stop_reason = ("agent called finish" if summary is not None else "budget limit" if budget_stop else "turn limit")
+        self.write_ledger("finished" if (summary is not None or a18_stop) else "budget limit" if budget_stop else "turn limit")
         if self.lean and getattr(self, "analysis", None):
             self.write_report(decision=summary or "")
         self.log({"end": summary})

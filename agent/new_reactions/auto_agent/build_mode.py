@@ -72,10 +72,11 @@ import interfaces
 import workflow
 import feedback
 import a17_tools
+import a18_state
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A17"     # amendment stamped on new builds; A16 feedback and A17 token tools are on from these values
-A16, A17 = "A16", "A17"
+FEEDBACK_AMENDMENT = "A18"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file are on from these values
+A16, A17, A18 = "A16", "A17", "A18"
 
 
 def feedback_on(h):
@@ -86,6 +87,11 @@ def feedback_on(h):
 def a17_on(h):
     """A17 token tools (lookup_api, lookup_price, replace_function, several calls per reply) for builds stamped A17+."""
     return registry.enabled(h) and getattr(h, "amendment", "") >= A17
+
+
+def a18_on(h):
+    """A18 state file, feedback-stage context resets and feedback stop for builds stamped A18+."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A18
 
 
 def modeling_brief(h):
@@ -357,6 +363,10 @@ class BuildMixin:
             if self.build_version >= "V3.3" and stage in MILESTONE_STAGES and stage not in done:
                 # once per milestone: ch4_v33_t3 went back and forth between model_code and analysis and was reset 9 times
                 done.add(stage)
+                self.reset_pending = stage
+            if a18_on(self) and (stage == a18_state.FEEDBACK_STAGE or getattr(self, "feedback_entered", False)):
+                # A18: from the feedback stage on, every stage change resets the context to run_state.json
+                self.feedback_entered = True
                 self.reset_pending = stage
         getattr(self, "stage_notes", []).append(f"{stage}: {note[:400]}")
         self.log({"stage": stage, "note": note[:300]})
@@ -1157,6 +1167,8 @@ def slim_for_agent(res, limit=AGENT_OUTPUT_LIMIT):
 def stage_handoff(h, stage):
     """Condensed state that replaces the conversation history when a milestone stage starts (V3.3). Deterministic: stage
     notes, workspace files, gate status and recorded decisions; the agent re-reads any file it needs."""
+    if a18_on(h) and getattr(h, "feedback_entered", False):
+        return a18_state.handoff(h, stage)     # A18: run_state.json, model.py summary, current check result
     ws = h.ws
     skip = ("trace.jsonl", "ledger.json", "stage_ledger.csv", "token_usage_extract.csv")
     files = sorted(p for p in ws.iterdir() if p.is_file() and p.suffix in (".json", ".csv", ".md", ".py", ".jsonl")
