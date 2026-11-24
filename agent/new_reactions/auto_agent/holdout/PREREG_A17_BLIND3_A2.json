@@ -1,0 +1,12 @@
+{
+ "id": "A17-BLIND3-A2",
+ "written": "2026-11-24T09:05:00",
+ "amends": "PREREG_A17_BLIND3.json; withdraws the verdict of PREREG_A17_BLIND3_A1.json",
+ "change": "Rule set by the user on 2026-11-24: a run ended by the quota or any other external condition (usage limits of any window, the API gateway or provider, the network, the machine: sleep, shutdown, crash, logoff; memory or disk exhaustion) is not a failure. It is an interruption, repeated under the next suffix, and both attempts are reported. Only an end caused by the agent's own work (turn or USD cap, model_check not passed at the end, an exception from files the agent wrote, a request error caused by the conversation content) is a failure. Applied to nh3dec_a17_r1: it ended because the personal credential's weekly window was used up (HTTP 429 usage_limit_reached, limit_window_minutes 10080) beyond the frozen 6 h wait, which is an external condition. The failed verdict of A1 is withdrawn; nh3dec_a17_r1 is an interruption and is repeated as nh3dec_a17_r1b after nh3dec_a17_r2 (one run at a time, reaction by reaction). Its numbers (93 agent calls, 72.4 working minutes, 26.22 USD list-equivalent, model_check not passed) stay in the record. No frozen file is changed.",
+ "withdraws_failed": [
+  "nh3dec_a17_r1"
+ ],
+ "interrupted": [
+  "nh3dec_a17_r1"
+ ]
+}
