@@ -19,8 +19,10 @@ API_YES_CONFIG = Path.home() / "AppData" / "Roaming" / "api-yes" / "api-yes.json
 HARNESS_AGENT = os.path.join(os.environ.get("NH3_HARNESS", r"D:\论文-AI4S\Catalyst_Economic_Leverage_Automation_Harness_v0.1"), "agent")
 PERSONAL_CREDENTIAL = "69d4b1ee-f6fe-4fe3-ac95-75e3f539fbfa"  # API-YES credential "GPT-个人" (user, 2026-11-13: use gpt-5.6 from it)
 XIEXIU_CREDENTIAL = "4626141b-2c5d-4933-8fef-f38fec7160af"   # API-YES credential "邪修gpt" (user, 2026-11-11)
-CREDENTIAL_ROUTES = {"api-yes-personal": PERSONAL_CREDENTIAL, "api-yes-xiexiu": XIEXIU_CREDENTIAL}
-ALL_ROUTES = ("api-yes-personal", "api-yes-xiexiu", "api-yes", "advisor-openai")
+GPTPRO_CREDENTIAL = "f3a6220c-6bb8-4a68-b3d1-9fec81352180"   # API-YES credential "GPT-PRO" (user, 2026-11-25: use it once GPT-个人 is used up; 5 h window)
+CREDENTIAL_ROUTES = {"api-yes-personal": PERSONAL_CREDENTIAL, "api-yes-gptpro": GPTPRO_CREDENTIAL,
+                     "api-yes-xiexiu": XIEXIU_CREDENTIAL}
+ALL_ROUTES = ("api-yes-personal", "api-yes-gptpro", "api-yes-xiexiu", "api-yes", "advisor-openai")
 # Route policy file (user 2026-11-15): when present it overrides LLM_ROUTES and sets the fallback limits, so builds started
 # by a running launcher pick up a new policy. {"routes": [...], "advisor_cap_usd": 40, "return_after_s": 18000}
 POLICY_FILE = Path(os.environ.get("LLM_POLICY_FILE", r"D:\agent_runs\_route_policy.json"))
@@ -220,6 +222,10 @@ class Router:
         t = d.get("first_resets_at") or self._return_time()
         if not t:
             return False
+        # two usage-limited accounts (user 2026-11-25: GPT-PRO after GPT-个人): wait for whichever resets first
+        m = re.search(r"resets_at['\"]?:\s*(\d{9,})", str(err or ""))
+        if m and int(m.group(1)) < t and wait_for_reset(err):
+            return True
         wait = t - time.time() + RESET_MARGIN_S
         if wait > MAX_WAIT_S:
             return False
