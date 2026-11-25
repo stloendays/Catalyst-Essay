@@ -14,7 +14,7 @@ finished with model_check passed.
 
 Blind round on A18 (PREREG_A18_BLIND3.json): NH3 decomposition, NH3 synthesis, methanol synthesis, 3 independent runs
 each, every run reported including failures (advisor 2026-11-21); reaction by reaction, one run at a time (user
-2026-11-23); 80 USD cap, own API-YES GPT-personal quota only, waiting for resets (user 2026-11-22); runs ended by quota or
+2026-11-23); 80 USD cap, own API-YES GPT-personal quota, then GPT-PRO once it is used up, waiting for whichever resets first (users 2026-11-22, 2026-11-25); runs ended by quota or
 any other external condition are interruptions, repeated under the next suffix (rule of PREREG_A17_BLIND3_A2, user
 2026-11-24). The A17 round (PREREG_A17_BLIND3*.json) is superseded; its runs stay as history.
 """
@@ -103,7 +103,7 @@ doc = dict(blind, id='A18-BLIND3', written=now, extends='PREREG_V31_A18.json', s
            harness=dict(build_mode_version='V3.6-hybrid-workflow', amendment='A18', unit_library='UO-2.0', git_commit=head,
                         private_repo='stloendays/Catalyst-Modeling-Harness', private_tag='v3.6-a18-blind3'),
            agent=dict(blind['agent'], usd_cap_per_run=80.0,
-                      route_policy=r'D:\agent_runs\_route_policy_blind3.json (own API-YES GPT-personal only; user 2026-11-22)',
+                      route_policy=r'D:\agent_runs\_route_policy_blind3.json (own API-YES GPT-personal, then GPT-PRO; users 2026-11-22, 2026-11-25)',
                       wall_time='working time only; quota waits reported as wait_minutes (A16)',
                       feedback_stop='A18: stop_reason in ledger.json'),
            runs=runs,

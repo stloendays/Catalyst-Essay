@@ -20,7 +20,7 @@
 
 离线验收 `tests_v3/run_v36_acceptance.py` 16 个脚本全部通过（新增 `validate_a18.py` 7 项：状态文件字段、更新时机、上下文清空、三种终止条件及其前提、确定性收尾、账本字段、通用性）。
 
-开发集验证：甲烷化（ch4，带原子模型）和 PDH（pdh）各跑一次 A17 和 A18，比较总 USD、反馈阶段输入 token 和 model_check，结果见下节。
+开发集验证：甲烷化（ch4，带原子模型）和 PDH（pdh）各跑一次 A17 和 A18，比较总 USD、反馈阶段输入 token 和 model_check，结果见下节。调用走 API-YES 的 GPT-个人额度，用完后用 GPT-PRO（两者都用完时等先恢复的那个；只改路由，不影响按 gpt-5.5 标价计的 USD）。
 
 ## 开发集对比
 
