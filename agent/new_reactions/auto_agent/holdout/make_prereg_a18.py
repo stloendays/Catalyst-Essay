@@ -8,7 +8,7 @@ left, or feedback-stage spend above 15 USD; the harness then runs run_analysis /
 stop_reason in ledger.json. No gate threshold, price, held-out list, target, tolerance or scoring change; 80 USD cap.
 Details: docs/A18_FEEDBACK_STATE.md.
 
-Validated on the development set before the freeze (ch4 and pdh, one A17 and one A18 build each; comparison in
+Validated on the development set before the freeze (ch4 and pdh, one A18 build each, compared with the latest finished historical development build of the same reaction: ch4_v36_t14 (A15) and pdh_v2_d1 (V2); user 2026-11-25 "只跑A18"; comparison in
 D:/论文-AI4S/work/monitor_a18_dev/compare.md, embedded below). The freeze refuses unless both A18 development builds
 finished with model_check passed.
 
@@ -31,7 +31,7 @@ RUNS = Path(r"D:\agent_runs")
 DEV = Path(r"D:\论文-AI4S\work\monitor_a18_dev\compare.md")
 NEW = ['a18_state.py', 'docs/A18_FEEDBACK_STATE.md', 'tests_v3/validate_a18.py', 'tests_v3/run_v36_acceptance.py',
        'holdout/make_prereg_a18.py']
-DEV_RUNS = {"ch4": ("ch4_a17_d1", "ch4_a18_d1"), "pdh": ("pdh_a17_d1", "pdh_a18_d1")}
+DEV_RUNS = {"ch4": ("ch4_v36_t14", "ch4_a18_d1"), "pdh": ("pdh_v2_d1", "pdh_a18_d1")}
 
 
 def jread(p):
