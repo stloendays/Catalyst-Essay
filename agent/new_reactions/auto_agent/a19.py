@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import a18_state
+import a19_tools
 
 A19 = "A19"
 CLOSEOUT_USD = 3.0
@@ -37,6 +38,7 @@ FIELDS = {
                                          "to the uncertain parameters, and what the evidence could not support.", 2500),
 }
 REPORT_FIELDS_FILE = "report_fields.json"
+NUMBERS_FILE = "report_numbers.json"
 CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "replace_function", "check_model", "check_atomic",
                   "run_analysis", "run_sensitivity", "run_three_optima", "fill_report", "read_file", "revise_workflow",
                   "resolve_debt", "resolve_debts", "assess_assumptions", "finish"}
@@ -54,7 +56,15 @@ issue, then only 'fixed' is accepted). When a feedback stop is reached with open
 or empty report fields, the harness runs the analysis tools, renders report.md and gives a short close-out (at most
 3 USD) to answer the review and fill the fields. If, under the screened conditions, the reaction can form only one set
 of products, call declare_selectivity with the reason before check_records: records without a printed selectivity then
-take S = 1 (marked 'stoichiometry')."""
+take S = 1 (marked 'stoichiometry').
+Data and integration: pure-component constants come first from lookup_property (open chemicals/thermo database), then
+from papers, and only when neither has them from estimate_constant (list_correlations; the error band becomes the
+sensitivity range). A literature value that is wrong in the paper (unit error, internal inconsistency, transcription,
+physically impossible) is corrected with correct_record, with the evidence location; the reviewer sees the corrections.
+A unit that needs a method no registered module covers gets an experimental module (modules/<name>.py, validate_module)
+that model.py calls at run time; check_model fails when a declared computed_by module is never called. Every number in
+the report text fields must be in the result files. show_example(topic) gives short worked examples to imitate:
+module, estimate, property, correction, critique_answer, report_field, selectivity."""
 
 
 def _tool(name, description, fields):
@@ -70,6 +80,27 @@ A19_TOOLS = [
           "products, so a record without a printed selectivity or yield takes S = 1 (marked 'stoichiometry'); records "
           "with a printed selectivity keep it. reason (>= 40 characters) names why no other product can form. Call "
           "check_records again afterwards.", dict(reason={"type": "string"})),
+    _tool("correct_record", "Correct an extracted literature value that is wrong in the paper or in the extraction "
+          "(kind: unit_error, internal_inconsistency, transcription_error, physically_impossible). location names the "
+          "evidence (table/figure/page); reason >= 40 characters. Applied in records.csv (column corrected), shown to the "
+          "reviewer and listed in the report; at most max(5, 20 % of records). Not for values that only disagree with "
+          "the model. Call check_records again afterwards.",
+          dict(paper={"type": "string"}, idx={"type": "integer"}, field={"type": "string"}, value={"type": "number"},
+               unit={"type": ["string", "null"]}, kind={"type": "string"}, location={"type": "string"},
+               reason={"type": "string"})),
+    _tool("show_example", "A short generic worked example to imitate. topic: module, estimate, correction, "
+          "critique_answer, report_field, selectivity, property.", dict(topic={"type": "string"})),
+    _tool("lookup_property", "Pure-component constants from the open chemicals/thermo database (CalebBell): Tc_K, "
+          "Pc_bar, omega, Tb_K, Tm_K, MW, Hf_gas_J_mol, Gf_gas_J_mol, Hvap_Tb_J_mol, Cp_gas_J_mol_K (needs T_K), "
+          "Psat_bar (needs T_K), Zc, Vc_m3_mol. species: name, formula or CAS. Logged in estimates.json; cite as "
+          "type=published, source=https://github.com/CalebBell/chemicals#database:chemicals/<property>, location=estimates.json#<id>.",
+          dict(species={"type": "string"}, properties={"type": "array", "items": {"type": "string"}},
+               T_K={"type": ["number", "null"]})),
+    _tool("list_correlations", "Empirical correlations for constants no paper or database gives: method, inputs, "
+          "output, source, applicability.", {}),
+    _tool("estimate_constant", "Evaluate one empirical correlation (list_correlations). Returns value, low/high error "
+          "band and the sources.csv row (type=assumption, source=correlation:<method>, location=estimates.json#<id>).",
+          dict(method={"type": "string"}, inputs={"type": "object"})),
 ]
 
 
@@ -201,8 +232,23 @@ def fill_report(h, field, text):
     f = _json(p) or {}
     f[field] = text
     p.write_text(json.dumps(f, indent=1, ensure_ascii=False), encoding="utf-8")
+    bad = a19_tools.unmatched_numbers(h.ws, text)
+    nums = _json(h.ws / NUMBERS_FILE) or {}
+    nums[field] = bad
+    (h.ws / NUMBERS_FILE).write_text(json.dumps(nums, indent=1, ensure_ascii=False), encoding="utf-8")
     render(h)
-    return json.dumps(dict(field=field, characters=len(text), still_empty=empty_fields(h.ws)))
+    out = dict(field=field, characters=len(text), still_empty=empty_fields(h.ws))
+    if bad:
+        out["numbers_not_in_result_files"] = bad
+        out["note"] = ("use the numbers in report.md / the result files (percent, K/degC and 10^3k prefixes are "
+                       "matched); rewrite the field, or the report lists these numbers and finish is refused")
+    return json.dumps(out, ensure_ascii=False)
+
+
+def unmatched_by_field(ws):
+    nums = _json(Path(ws) / NUMBERS_FILE) or {}
+    fields = _json(Path(ws) / REPORT_FIELDS_FILE) or {}
+    return {k: v for k, v in nums.items() if v and str(fields.get(k, "")).strip()}
 
 
 def render(h, closing=False):
@@ -240,7 +286,20 @@ def render(h, closing=False):
         sb = _json(ws / SELECTIVITY_FILE)
         if sb:
             L += [f"Selectivity declared by stoichiometry: {sb.get('reason', '')}", ""]
+    corr = (_json(ws / a19_tools.CORRECTIONS_FILE) or {}).get("corrections", [])
+    if corr:
+        L += ["## Literature corrections (correct_record)", ""]
+        L += _table(["paper", "record", "field", "printed", "corrected", "kind", "evidence", "reason"],
+                    [[c["paper"], c["idx"], c["field"], f"{(c.get('original') or {}).get('value')} {(c.get('original') or {}).get('unit') or ''}",
+                      f"{c['corrected'].get('value')} {c['corrected'].get('unit') or ''}", c["kind"], c["location"],
+                      c["reason"][:300]] for c in corr]) + [""]
     field("papers_excluded")
+    est = _json(ws / "estimates.json") or {}
+    if est:
+        L += ["## Constants from the database and empirical correlations", ""]
+        L += _table(["id", "method", "value", "low", "high", "unit", "source", "warnings"],
+                    [[k, e.get("method"), f"{e.get('value'):.4g}", f"{e.get('low'):.4g}", f"{e.get('high'):.4g}",
+                      e.get("unit"), str(e.get("source"))[:120], "; ".join(e.get("warnings") or [])] for k, e in est.items()]) + [""]
     field("model_choices")
     # parameters
     try:
@@ -333,6 +392,10 @@ def render(h, closing=False):
                 L.append(f"    - reviewer check: {resp['check']['verdict']}: {str(resp['check'].get('reason', ''))[:400]}")
         L.append("")
     field("interpretation")
+    bad = unmatched_by_field(ws)
+    if bad:
+        L += ["## Numbers in the text fields not found in the result files", ""]
+        L += [f"- {k}: {', '.join(v)}" for k, v in bad.items()] + [""]
     stop = getattr(h, "stop_reason", None)
     if closing and stop:
         L += ["## Run end", "", f"Stop: {stop}", ""]

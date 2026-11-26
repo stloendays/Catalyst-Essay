@@ -74,6 +74,8 @@ import feedback
 import a17_tools
 import a18_state
 import a19
+import a19_tools
+import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
 FEEDBACK_AMENDMENT = "A19"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template are on from these values
@@ -597,8 +599,11 @@ class BuildMixin:
         stoich = {"key": key, "product": product, "product_per_key": ratio}
         if a19_on(self) and a19.selectivity_default(self.ws) is not None:
             stoich["S_default"] = a19.selectivity_default(self.ws)      # A19: declared by stoichiometry
-        return {"stoich": stoich, "species": species,
-                "lab_feed": {"default_y_key": None, "default_ratio": ({cofeed: None} if cofeed and cofeed != "none" else {})}}
+        cfg = {"stoich": stoich, "species": species,
+               "lab_feed": {"default_y_key": None, "default_ratio": ({cofeed: None} if cofeed and cofeed != "none" else {})}}
+        if a19_on(self):
+            cfg["corrections"] = a19_tools.corrections_map(self.ws)      # A19: literature corrections
+        return cfg
 
     def b_fill_report(self, field, text):
         return a19.fill_report(self, field, text)
@@ -607,6 +612,23 @@ class BuildMixin:
         out = a19.declare_selectivity(self, reason)
         self.log({"declare_selectivity": (reason or "")[:300]})
         return out
+
+    def b_correct_record(self, paper, idx, field, value, unit, kind, location, reason):
+        out = a19_tools.correct_record(self, paper, idx, field, value, unit, kind, location, reason)
+        self.log({"correct_record": dict(paper=paper, idx=idx, field=field, value=value, kind=kind, out=out[:120])})
+        return out
+
+    def b_show_example(self, topic):
+        return a19_tools.show_example(topic)
+
+    def b_list_correlations(self):
+        return json.dumps(correlations.catalogue(), ensure_ascii=False)
+
+    def b_estimate_constant(self, method, inputs):
+        return json.dumps(correlations.estimate(self.ws, method, inputs), ensure_ascii=False, default=str)
+
+    def b_lookup_property(self, species, properties, T_K=None):
+        return json.dumps(correlations.lookup(self.ws, species, properties, T_K), ensure_ascii=False, default=str)
 
     def b_check_records(self, key, product, cofeed):
         self.card = (key, product, cofeed)
@@ -671,9 +693,13 @@ class BuildMixin:
             (self.ws / "model_check.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
             return json.dumps(res)
         flowsheet = json.loads(fp.read_text(encoding="utf-8"))
+        called = None
         try:
             m = self._load_model()
-            ref = m.reference()
+            if a19_on(self):                   # A19: record which functions reference() really calls
+                ref, called = a19_tools.traced_reference(m, self.ws)
+            else:
+                ref = m.reference()
             key, product = m.REACTION["key"], m.REACTION["product"]
             stoich_min = m.REACTION["MW"][key] / m.REACTION["MW"][product]
         except Exception as e:  # noqa: BLE001
@@ -702,6 +728,10 @@ class BuildMixin:
                 tag = "reference" if rec is None else f"{rec['paper']}#{rec['idx']}"
                 if registry.enabled(self):
                     cov = registry.coverage(self.ws, out)
+                    if rec is None and called is not None:     # A19: declared modules must be called
+                        integ = a19_tools.integration_failures(out, called)
+                        cov['blocks'] = cov['blocks'] + integ
+                        cov['passed'] = not cov['blocks']
                     inter = interfaces.check(m, out, flowsheet, self._basis(), atomic_contract)
                     hybrid_coverage.append(dict(record=tag, **cov))
                     hybrid_interfaces.append(dict(record=tag, **inter))
@@ -1041,6 +1071,10 @@ class BuildMixin:
         payload = {"reaction": self.reaction, "physics": ref["physics"], "parts": ref["parts"]}
         for name in ("flowsheet.json", "basis.json", "sources.csv", "evidence_debt.json"):
             payload[name] = (self.ws / name).read_text(encoding="utf-8")
+        if a19_on(self):                       # A19: the reviewer also sees literature corrections and estimates
+            for name in (a19_tools.CORRECTIONS_FILE, correlations.ESTIMATES_FILE):
+                if (self.ws / name).exists():
+                    payload[name] = (self.ws / name).read_text(encoding="utf-8")[:30000]
         # Reserve a round before making a call, including failed/malformed responses.
         doc["rounds"].append(dict(completed=False, issues=[]))
         path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
@@ -1130,6 +1164,12 @@ class BuildMixin:
                 errors.append("report must list uncertainty: " + x["item"])
         if a19_on(self):
             errors += ["report field empty (fill_report): " + k for k in a19.empty_fields(self.ws)]
+            errors += [f"report field {k}: numbers not found in the result files {v}"
+                       for k, v in a19.unmatched_by_field(self.ws).items() if v]
+            sp = self.ws / "sources.csv"
+            if sp.exists():
+                with open(sp, encoding="utf-8", newline="") as fh:
+                    errors += ["sources.csv " + e for e in correlations.source_failures(self.ws, list(csv.DictReader(fh)))]
         critique = json.loads((self.ws / "critique.json").read_text(encoding="utf-8"))
         if not critique["rounds"]:
             errors.append("request_critique required")

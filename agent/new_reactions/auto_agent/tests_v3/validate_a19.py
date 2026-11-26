@@ -15,6 +15,11 @@
   field is empty, with one notice; filled fields give the close-out menu back
 9 run_sensitivity: a bound where the reference plant raises is recorded as infeasible and left out of the swing (A19);
   PARAMS restored; A18 workspaces still raise; report lists the infeasible bounds
+10 reviewer check of rejections: one call per batch, reopened issues count as open, third rejection refused
+11 correct_record: kind/location/reason/range checks, applied in records.csv (extraction untouched), cap, report
+12 report numbers must be in the result files (rounding, %, K/degC, prefixes, cost shares); finish error wiring
+13 module integration: traced reference() calls; declared but uncalled unitops/experimental modules fail
+14 correlations (reference cases, bands, warnings), chemicals/thermo lookup, sources.csv citation checks, examples
 """
 import copy
 import json
@@ -32,6 +37,7 @@ sys.path.insert(0, str(A.parent))
 sys.path.insert(0, str(A.parents[1] / "extraction"))
 import a18_state as s18  # noqa: E402
 import a19  # noqa: E402
+import a19_tools  # noqa: E402
 import build_mode as bm  # noqa: E402
 import chain  # noqa: E402
 import lean_chem  # noqa: E402
@@ -346,6 +352,110 @@ def t10_rejection_check(tmp):
     assert json.loads(h3.b_respond_critique("r1:balance", "rejected", "closes"))["response"]["action"] == "rejected"
 
 
+def t11_corrections(tmp):
+    h = Stub(tmp / "corr")
+    (h.ws / "extracted").mkdir(parents=True)
+    rec = copy.deepcopy(RECORD)
+    rec["product_selectivity"] = {"value": 90, "unit": "%", "qualifier": "="}
+    (h.ws / "extracted" / "p1.json").write_text(json.dumps({"records": [rec]}), encoding="utf-8")
+    good = dict(paper="p1", idx=0, field="key_conversion", value=6.0, unit="%", kind="transcription_error",
+                location="Table 1 row 1", reason="Text on p.3 and Figure 2 give 6 % conversion; the table prints 60 by a shifted decimal.")
+    for bad, msg in ((dict(good, kind="disagrees_with_model"), "kind"), (dict(good, reason="short"), "reason"),
+                     (dict(good, value=160.0), "fraction"), (dict(good, idx=4), "idx"), (dict(good, field="catalyst_name"), "field")):
+        assert a19_tools.correct_record(h, **bad).startswith("refused"), msg
+    assert json.loads(a19_tools.correct_record(h, **good))["accepted"]
+    rows, _ = chain.normalise(h.ws, h._card_cfg("C2H6", "C2H4", None))
+    assert abs(rows[0]["X"] - 0.06) < 1e-9 and rows[0]["corrected"] == "key_conversion"
+    orig = json.loads((h.ws / "extracted" / "p1.json").read_text(encoding="utf-8"))["records"][0]
+    assert orig["key_conversion"]["value"] == 60                          # extraction file untouched
+    a19.render(h)
+    assert "Literature corrections (correct_record)" in (h.ws / "report.md").read_text(encoding="utf-8")
+    h18 = Stub(tmp / "corr18", amendment="A18")
+    assert "corrections" not in h18._card_cfg("C2H6", "C2H4", None)
+    for i in range(4):                                                    # cap: max(5, 20 % of 1 record) = 5
+        a19_tools.correct_record(h, **dict(good, field=a19_tools.CORRECTABLE[i + 3], value=5.0))
+    assert a19_tools.correct_record(h, **dict(good, field="cofeed_ratio", value=2.0)).startswith("refused: at most 5")
+
+
+def t12_numbers(tmp):
+    h = Stub(tmp / "num")
+    files(h, answered=True)
+    (h.ws / "analysis.json").write_text(json.dumps(dict(reference=dict(cost=689.41, parts={"feed": 463.78}),
+                                                        spearman=0.947, T=889.7)), encoding="utf-8")
+    ok = "Cost 689.4 USD/t, feed 67.3 % of it, Spearman 0.95, at 616.5 °C (889.7 K), 10.1000/x.2020.123 and C3H8."
+    assert a19_tools.unmatched_numbers(h.ws, ok) == []
+    assert a19_tools.unmatched_numbers(h.ws, "Cost 731.6 USD/t and 42.7 % share.") == ["731.6", "42.7"]
+    out = json.loads(h.b_fill_report("answer", "The plant cost is 731.6 USD/t."))
+    assert out["numbers_not_in_result_files"] == ["731.6"]
+    assert a19.unmatched_by_field(h.ws) == {"answer": ["731.6"]}
+    assert "731.6" in (h.ws / "report.md").read_text(encoding="utf-8").split("not found in the result files")[1]
+    h.b_fill_report("answer", "The plant cost is 689.4 USD/t.")
+    assert a19.unmatched_by_field(h.ws) == {}
+    src = (A / "build_mode.py").read_text(encoding="utf-8")
+    assert "a19.unmatched_by_field(self.ws)" in src and "correlations.source_failures(self.ws" in src
+
+
+def t13_integration(tmp):
+    import types
+    ws = (tmp / "integ").resolve()
+    (ws / "modules").mkdir(parents=True)
+    (ws / "modules" / "eff.py").write_text("def compute(phi):\n    return {'eta': 1 / (1 + phi)}\n", encoding="utf-8")
+    sys.path.insert(0, str(ws))
+    import importlib
+    eff = importlib.import_module("modules.eff")
+    import unitops
+    m = types.SimpleNamespace()
+
+    def reference():
+        e = eff.compute(1.0)["eta"]
+        q = unitops.sensible_heat({"H2": 1.0}, 300.0, 400.0)
+        return {"physics": {"units": [
+            {"name": "reactor", "computed_by": ["experimental:eff", "unitops.sensible_heat", "unitops.split"]},
+            {"name": "other", "computed_by": ["experimental:missing", "mkm_solver.solve"]}]}, "e": e, "q": q}
+    m.reference = reference
+    ref, called = a19_tools.traced_reference(m, ws)
+    assert ("modules/eff.py", "compute") in called and any(f.startswith("unitops") and fn == "sensible_heat" for f, fn in called)
+    bad = a19_tools.integration_failures(ref, called)
+    assert bad == ["other: declares experimental:missing but reference() never calls modules/missing.py",
+                   "reactor: declares unitops.split but reference() never calls it; call the function or remove it from computed_by"]
+    assert sys.getprofile() is None
+    src = (A / "build_mode.py").read_text(encoding="utf-8")
+    assert "a19_tools.traced_reference(m, self.ws)" in src and "a19_tools.integration_failures(out, called)" in src
+
+
+def t14_correlations_and_database(tmp):
+    import correlations as corr
+    assert all(r["passed"] for r in corr.self_test())
+    ws = tmp / "est"
+    ws.mkdir()
+    e = corr.estimate(ws, "lee_kesler_omega", {"Tb_K": 353.2, "Tc_K": 562.05, "Pc_bar": 48.95})
+    assert abs(e["value"] - 0.208) < 0.002 and e["low"] < e["value"] < e["high"]
+    w = corr.estimate(ws, "pitzer_virial_Z", {"T_K": 250.0, "P_bar": 60.0, "Tc_K": 304.2, "Pc_bar": 73.83, "omega": 0.224})
+    assert w["warnings"]                                                   # outside the virial range
+    row = dict(parameter="p", value=e["value"], low=e["low"], high=e["high"], source="correlation:lee_kesler_omega",
+               location=e["sources_row"]["location"])
+    assert corr.source_failures(ws, [row]) == []
+    assert corr.source_failures(ws, [dict(row, high=0.5)]) and corr.source_failures(ws, [dict(row, location="estimates.json#x")])
+    try:
+        corr.estimate(ws, "no_such", {})
+        raise AssertionError("unknown method accepted")
+    except ValueError:
+        pass
+    db = corr.lookup(ws, "benzene", ["Tc_K", "Pc_bar", "omega", "Cp_gas_J_mol_K"], 500.0)
+    assert abs(db["values"]["Tc_K"]["value"] - 562.0) < 1 and abs(db["values"]["Pc_bar"]["value"] - 49.0) < 0.5
+    assert 130 < db["values"]["Cp_gas_J_mol_K"]["value"] < 145
+    r = dict(parameter="tc", **db["values"]["Tc_K"]["sources_row"])
+    assert corr.source_failures(ws, [r]) == [] and corr.source_failures(ws, [dict(r, value=600)])
+    import re as _re
+    assert _re.search(r"https?://", r["source"])                           # passes the published-source URL rule
+    text = json.dumps(corr.catalogue()).lower() + json.dumps(a19_tools.EXAMPLES).lower()
+    for word in ("ammonia", "nh3", "methan", "propane", "propylene", "ruthenium", "nickel", "platinum", "methanol"):
+        assert word not in text, word
+    assert set(a19_tools.EXAMPLES) == {"module", "estimate", "property", "correction", "critique_answer",
+                                       "report_field", "selectivity"}
+    assert a19_tools.show_example("nothing").startswith("topics:")
+
+
 def t7_wiring():
     src = (A / "runner.py").read_text(encoding="utf-8")
     for s in ("tools = tools + a19.A19_TOOLS", "instructions += a19.PROMPT", "a19.CLOSEOUT_TOOLS",
@@ -367,7 +477,8 @@ if __name__ == "__main__":
             print(f"{i} {t.__name__}: ok")
         t7_wiring()
         print("7 t7_wiring: ok")
-        for i, t in enumerate((t8_write_window, t9_sensitivity_infeasible, t10_rejection_check), 8):
+        for i, t in enumerate((t8_write_window, t9_sensitivity_infeasible, t10_rejection_check, t11_corrections,
+                               t12_numbers, t13_integration, t14_correlations_and_database), 8):
             t(tmp)
             print(f"{i} {t.__name__}: ok")
-    print("A19 validation: 10/10 PASS")
+    print("A19 validation: 14/14 PASS")

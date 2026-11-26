@@ -169,7 +169,7 @@ def skeleton(flow):
 
 ALWAYS = {'read_file', 'write_file', 'set_stage', 'finish', 'workspace_digest'}
 A17_ALWAYS = {'lookup_api', 'lookup_price', 'replace_function'}   # allowed in every stage; offered only to A17 builds
-A19_ALWAYS = {'fill_report', 'declare_selectivity'}               # allowed in every stage; offered only to A19 builds
+A19_ALWAYS = {'fill_report', 'declare_selectivity', 'correct_record', 'show_example', 'lookup_property', 'list_correlations', 'estimate_constant'}               # allowed in every stage; offered only to A19 builds
 LITERATURE = {'search_papers', 'screen_papers', 'download_papers', 'ocr_papers', 'extract_papers', 'check_records', 'extract_records'}
 MODEL = {'optimize_design', 'check_model', 'run_python', 'check_atomic', 'record_decision'}
 

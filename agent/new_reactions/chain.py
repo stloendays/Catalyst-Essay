@@ -144,9 +144,16 @@ def normalise(ws, cfg):
     nz.MW.update({s: v["MW"] for s, v in cfg["species"].items()})
     cofeed = next(iter(cfg["lab_feed"]["default_ratio"]), None)
     rows, gates = [], defaultdict(int)
+    fixes = cfg.get("corrections")                     # A19: literature corrections {(paper, idx): [correction]}
     for f in sorted((Path(ws) / "extracted").glob("*.json")):
         d = json.loads(f.read_text(encoding="utf-8"))
         for i, x in enumerate(d.get("records", [])):
+            done = []
+            if fixes and (f.stem, i) in fixes:
+                x = copy.deepcopy(x)
+                for c in fixes[(f.stem, i)]:
+                    x[c["field"]] = c["corrected"]
+                    done.append(c["field"])
             els = nz.elements(x["components"])
             act = [e for e in els if e[2] in ("active_metal", "active_oxide")]
             metal_wt = sum(e[1] for e in act if e[1]) if act else None
@@ -204,7 +211,8 @@ def normalise(ws, cfg):
                              T_K=T, P_bar=P, y_key=y, y_h2=y_co, X=X, S=S, r=r, r_src=r_src, t_cycle_h=tcyc, kd_h=kd,
                              X0=X0, Xf=Xf, stab_h=td, source=x["data_source_type"], location=x["location"], page=x.get("page"),
                              sv=f"{nz.num(x['space_velocity'])} {x['space_velocity'].get('unit') or ''}".strip(), usable=ok,
-                             **({"S_src": s_src} if cfg["stoich"].get("S_default") is not None else {})))
+                             **({"S_src": s_src} if cfg["stoich"].get("S_default") is not None else {}),
+                             **({"corrected": ";".join(done)} if fixes is not None else {})))
     with open(Path(ws) / "records.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, list(rows[0]))
         w.writeheader()
