@@ -98,9 +98,10 @@ A19_TOOLS = [
                T_K={"type": ["number", "null"]})),
     _tool("list_correlations", "Empirical correlations for constants no paper or database gives: method, inputs, "
           "output, source, applicability.", {}),
-    _tool("estimate_constant", "Evaluate one empirical correlation (list_correlations). Returns value, low/high error "
-          "band and the sources.csv row (type=assumption, source=correlation:<method>, location=estimates.json#<id>).",
-          dict(method={"type": "string"}, inputs={"type": "object"})),
+    _tool("estimate_constant", "Evaluate one empirical correlation (list_correlations). inputs is a JSON object text, "
+          "e.g. '{\"Tb_K\": 350, \"Tc_K\": 560, \"Pc_bar\": 49}'. Returns value, low/high error band and the "
+          "sources.csv row (type=assumption, source=correlation:<method>, location=estimates.json#<id>).",
+          dict(method={"type": "string"}, inputs={"type": "string"})),
 ]
 
 

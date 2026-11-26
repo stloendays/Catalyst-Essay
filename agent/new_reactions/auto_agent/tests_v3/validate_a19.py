@@ -20,6 +20,7 @@
 12 report numbers must be in the result files (rounding, %, K/degC, prefixes, cost shares); finish error wiring
 13 module integration: traced reference() calls; declared but uncalled unitops/experimental modules fail
 14 correlations (reference cases, bands, warnings), chemicals/thermo lookup, sources.csv citation checks, examples
+15 every strict tool schema offered to the model obeys the strict rules (closed objects, all properties required)
 """
 import copy
 import json
@@ -456,6 +457,41 @@ def t14_correlations_and_database(tmp):
     assert a19_tools.show_example("nothing").startswith("topics:")
 
 
+def strict_problems(schema, path="parameters"):
+    """OpenAI strict function schema rules: every object closes additionalProperties and requires all its properties."""
+    out = []
+    types = schema.get("type")
+    types = types if isinstance(types, list) else [types]
+    if "object" in types:
+        props = schema.get("properties")
+        if props is None or schema.get("additionalProperties") is not False:
+            out.append(path + ": object needs properties and additionalProperties false")
+        elif sorted(schema.get("required", [])) != sorted(props):
+            out.append(path + ": required must list every property")
+        for k, v in (props or {}).items():
+            out += strict_problems(v, path + "." + k)
+    if "array" in types:
+        out += strict_problems(schema.get("items") or {}, path + "[]")
+    return out
+
+
+def t15_strict_tool_schemas():
+    import a17_tools
+    pools = [a19.A19_TOOLS]
+    for mod in (runner, bm, a17_tools, lean_chem):
+        for v in vars(mod).values():
+            if isinstance(v, list) and v and all(isinstance(t, dict) and t.get("type") == "function" for t in v):
+                pools.append(v)
+    seen, bad = set(), []
+    for pool in pools:
+        for t in pool:
+            if t.get("strict"):
+                seen.add(t["name"])
+                bad += [t["name"] + ": " + x for x in strict_problems(t["parameters"])]
+    assert {"estimate_constant", "lookup_property", "correct_record", "fill_report"} <= seen
+    assert not bad, bad
+
+
 def t7_wiring():
     src = (A / "runner.py").read_text(encoding="utf-8")
     for s in ("tools = tools + a19.A19_TOOLS", "instructions += a19.PROMPT", "a19.CLOSEOUT_TOOLS",
@@ -481,4 +517,6 @@ if __name__ == "__main__":
                                t12_numbers, t13_integration, t14_correlations_and_database), 8):
             t(tmp)
             print(f"{i} {t.__name__}: ok")
-    print("A19 validation: 14/14 PASS")
+        t15_strict_tool_schemas()
+        print("15 t15_strict_tool_schemas: ok")
+    print("A19 validation: 15/15 PASS")

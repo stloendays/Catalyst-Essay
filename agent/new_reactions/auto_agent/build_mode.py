@@ -625,6 +625,13 @@ class BuildMixin:
         return json.dumps(correlations.catalogue(), ensure_ascii=False)
 
     def b_estimate_constant(self, method, inputs):
+        if isinstance(inputs, str):
+            try:
+                inputs = json.loads(inputs or "{}")
+            except ValueError:
+                return "refused: inputs must be a JSON object text, e.g. '{\"T_K\": 500}'"
+        if not isinstance(inputs, dict):
+            return "refused: inputs must be a JSON object"
         return json.dumps(correlations.estimate(self.ws, method, inputs), ensure_ascii=False, default=str)
 
     def b_lookup_property(self, species, properties, T_K=None):
