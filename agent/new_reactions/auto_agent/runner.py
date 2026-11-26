@@ -553,6 +553,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 self.log({"turn": turn, "context_reset": "close-out"})
                 self.closeout_brief = None
                 self.reset_pending = None
+            if self.build and getattr(self, "closeout", None):
+                _, notice = a19.closeout_write_only(self)
+                if notice:                                                # A19: start of the report-only turns
+                    items.append({"role": "user", "content": notice})
+                    self.log({"turn": turn, "a19_write_only": notice})
             if self.build and getattr(self, "reset_pending", None):
                 items = [items[0], {"role": "user", "content": stage_handoff(self, self.reset_pending)}]
                 self.log({"turn": turn, "context_reset": self.reset_pending})
@@ -630,6 +635,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                            if self.build and lean_chem.enabled(self) else None)
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
+                if self.build and getattr(self, "closeout", None):
+                    write_only, _ = a19.closeout_write_only(self)
+                    if write_only:
+                        allowed = write_only                              # A19: last close-out turns for the report
                 if allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")

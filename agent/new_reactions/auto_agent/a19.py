@@ -24,6 +24,8 @@ import a18_state
 A19 = "A19"
 CLOSEOUT_USD = 3.0
 CLOSEOUT_TURNS = 12
+CLOSEOUT_WRITE_TURNS = 4       # last close-out turns kept for the report fields
+WRITE_TOOLS = {"fill_report", "read_file", "workspace_digest", "finish"}
 SELECTIVITY_FILE = "selectivity_basis.json"
 FIELDS = {
     "answer": ("Answer", "3-6 sentences: the industrial bottleneck, the literature catalyst a plant would choose and "
@@ -230,6 +232,10 @@ def render(h, closing=False):
                       p.get("cost_swing_pct"), p.get("cheapest_changes")] for p in prs]) + [""]
         if sens.get("conclusion_robust"):
             L += ["Robustness: " + json.dumps(sens["conclusion_robust"]), ""]
+        if sens.get("infeasible_bounds"):
+            L += ["Bounds where the reference plant is infeasible (excluded from the swing):", ""]
+            L += _table(["parameter", "side", "value", "reason"],
+                        [[b["parameter"], b["side"], b["value"], b["error"]] for b in sens["infeasible_bounds"]]) + [""]
     # uncertainties, warnings
     debt = _json(ws / "evidence_debt.json") or {}
     kept = [x for x in debt.get("items", []) if x.get("status") == "kept_as_uncertainty"]
@@ -289,7 +295,8 @@ def start_closeout(h, reason):
     nl = chr(10)
     h.closeout_brief = (
         f"Close-out (A19): the feedback stage stopped ({reason}). The harness ran {', '.join(log)} and rendered "
-        f"report.md. You have at most {CLOSEOUT_USD:.0f} USD and {CLOSEOUT_TURNS} turns, then the run ends as it stands."
+        f"report.md. You have at most {CLOSEOUT_USD:.0f} USD and {CLOSEOUT_TURNS} turns, then the run ends as it stands; "
+        f"the last {CLOSEOUT_WRITE_TURNS} turns allow only {sorted(WRITE_TOOLS)} while a report field is empty."
         + nl + "1 Answer every unanswered major critique issue with respond_critique(s): when the issue is a real error in "
         "the model, fix it (replace_function, then check_model, then run_analysis and run_sensitivity"
         + (", run_three_optima" if getattr(h, "atomic", False) else "") + ") and answer 'fixed'; otherwise answer "
@@ -302,6 +309,25 @@ def start_closeout(h, reason):
                       if i.get("id") in review], ensure_ascii=False)[:8000]
         + nl + "Read report.md (read_file) for the numbers.")
     return dict(closeout=True, tools=log, open_review=review, empty_fields=empty)
+
+
+def closeout_write_only(h):
+    """The last CLOSEOUT_WRITE_TURNS close-out turns are kept for the report fields: while a field is empty, only
+    WRITE_TOOLS are allowed. Returns (tools, notice) with the notice set once at the start of that window."""
+    c = getattr(h, "closeout", None)
+    if not c or getattr(h, "_turn", 0) - c["turn0"] <= CLOSEOUT_TURNS - CLOSEOUT_WRITE_TURNS:
+        return None, None
+    empty = empty_fields(h.ws)
+    if not empty:
+        return None, None
+    notice = None
+    if not c.get("write_notice"):
+        c["write_notice"] = True
+        left = CLOSEOUT_TURNS - (getattr(h, "_turn", 0) - c["turn0"]) + 1
+        notice = (f"Close-out: {left} turns left, kept for the report. Only {sorted(WRITE_TOOLS)} are available now. "
+                  f"Fill the empty fields {empty} with fill_report from the numbers in report.md (one call per field, "
+                  "all in this turn), then call finish.")
+    return set(WRITE_TOOLS), notice
 
 
 def closeout_over(h):

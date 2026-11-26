@@ -1318,28 +1318,40 @@ def run_sensitivity(h, max_records=80):
         return re.sub(r"\s+", "", str(recs[min(ok)[1]]["catalyst"]).lower()) if ok else None
 
     c0, e0, k0 = evaluate()
-    rows = []
+    keep_going = a19_on(h)          # A19: a bound where the reference plant is infeasible is recorded, not fatal
+    rows, infeasible = [], []
     for key, lo, hi, kind in _sensitivity_items(h):
         old = m.PARAMS[key]
         res = {}
         try:
             for tag, v in (("low", lo), ("high", hi)):
                 m.PARAMS[key] = v
-                c, e, k = evaluate()
+                try:
+                    c, e, k = evaluate()
+                except Exception as exc:  # noqa: BLE001
+                    if not keep_going:
+                        raise
+                    res[tag] = dict(value=v, infeasible=f"{type(exc).__name__}: {str(exc)[:200]}")
+                    infeasible.append(dict(parameter=key, side=tag, value=v, error=res[tag]["infeasible"]))
+                    continue
                 fin = [i for i in range(len(k)) if math.isfinite(k[i]) and math.isfinite(k0[i])]
                 res[tag] = dict(value=v, cost=c, energy=e, cheapest=cheapest(k),
                                 spearman=float(spearmanr([k[i] for i in fin], [k0[i] for i in fin]).statistic) if len(fin) > 2 else None)
         finally:
             m.PARAMS[key] = old
-        swing = max(res["low"]["cost"], res["high"]["cost"], c0) - min(res["low"]["cost"], res["high"]["cost"], c0)
+        ok = [res[t] for t in res if "cost" in res[t]]
+        costs = [r["cost"] for r in ok] + [c0]
+        swing = max(costs) - min(costs)
         rows.append(dict(parameter=key, kind=kind, low=res["low"], high=res["high"], cost_swing_pct=100 * swing / c0,
-                         cheapest_changes=any(res[t]["cheapest"] != cheapest(k0) for t in res),
-                         min_spearman=min((res[t]["spearman"] for t in res if res[t]["spearman"] is not None), default=None)))
+                         cheapest_changes=any(r["cheapest"] != cheapest(k0) for r in ok),
+                         min_spearman=min((r["spearman"] for r in ok if r["spearman"] is not None), default=None)))
     rows.sort(key=lambda r: -r["cost_swing_pct"])
     out = dict(input_fingerprint=h._fingerprint(), reference_cost=c0, reference_energy_GJ_per_t=e0, n_records=len(recs),
                base_cheapest=cheapest(k0), parameters=rows,
                conclusion_robust=dict(cheapest_unchanged=sum(not r["cheapest_changes"] for r in rows), n=len(rows),
                                       ranking_spearman_min=min((r["min_spearman"] for r in rows if r["min_spearman"] is not None), default=None)))
+    if keep_going:
+        out["infeasible_bounds"] = infeasible
     (h.ws / "sensitivity.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
     return dict(out, parameters=rows[:15])
 

@@ -11,6 +11,10 @@
 6 close-out: started only with open review or empty fields; brief names the open items; ends at 3 USD or 12 turns;
   final close reruns the tools when inputs changed and marks unfilled fields
 7 wiring and generic text: runner offers A19 tools/prompt, close-out tools in any stage; no reaction or catalyst names
+8 close-out report window: the last 4 close-out turns allow only fill_report/read_file/workspace_digest/finish while a
+  field is empty, with one notice; filled fields give the close-out menu back
+9 run_sensitivity: a bound where the reference plant raises is recorded as infeasible and left out of the swing (A19);
+  PARAMS restored; A18 workspaces still raise; report lists the infeasible bounds
 """
 import copy
 import json
@@ -233,6 +237,65 @@ def t6_closeout(tmp):
         "run_analysis: ok", "run_sensitivity: ok"]) and not getattr(done, "closeout", None)
 
 
+def t8_write_window(tmp):
+    h = Stub(tmp / "ww")
+    files(h, answered=True)
+    h.usd, h._turn = 40.0, 10
+    a19.start_closeout(h, "feedback converged: test")
+    assert "the last 4 turns allow only" in h.closeout_brief
+    for turn in range(11, 19):                     # close-out turns 1-8: full close-out menu
+        h._turn = turn
+        assert a19.closeout_write_only(h) == (None, None), turn
+    h._turn = 19                                   # turn 9: report-only window opens, notice once
+    tools, notice = a19.closeout_write_only(h)
+    assert tools == a19.WRITE_TOOLS and "4 turns left" in notice and "answer" in notice
+    h._turn = 20
+    assert a19.closeout_write_only(h) == (a19.WRITE_TOOLS, None)
+    for k in a19.FIELDS:
+        h.b_fill_report(k, "text for " + k)
+    assert a19.closeout_write_only(h) == (None, None)  # fields filled: menu back to the close-out tools
+    src = (A / "runner.py").read_text(encoding="utf-8")
+    assert src.count("a19.closeout_write_only(self)") == 2
+
+
+def t9_sensitivity_infeasible(tmp):
+    class M:
+        PARAMS = {"design.T": 500.0, "price.feed": 1.0}
+
+        @staticmethod
+        def reference():
+            if M.PARAMS["design.T"] < 450:
+                raise ValueError("selected conversion exceeds equilibrium")
+            return {"cost_usd_per_t": 100 * M.PARAMS["price.feed"], "balances": {"energy_GJ_per_t": 1.0}}
+
+        @staticmethod
+        def plant_cost(r):
+            return {"cost_usd_per_t": 100 * M.PARAMS["price.feed"] + r["k"]}
+
+    items = [("design.T", 400.0, 600.0, "assumption"), ("price.feed", 0.5, 2.0, "price_table")]
+    recs = [dict(k=i, catalyst=f"c{i}") for i in range(5)]
+    old = bm._sensitivity_items
+    bm._sensitivity_items = lambda h: items
+    try:
+        for amend, expect_ok in (("A19", True), ("A18", False)):
+            h = Stub(tmp / f"sens-{amend}", amendment=amend)
+            h._load_model, h._records = (lambda: M), (lambda: recs)
+            try:
+                out = bm.run_sensitivity(h)
+            except ValueError:
+                assert not expect_ok
+                continue
+            assert expect_ok and M.PARAMS == {"design.T": 500.0, "price.feed": 1.0}
+            assert out["infeasible_bounds"] == [dict(parameter="design.T", side="low", value=400.0,
+                                                     error="ValueError: selected conversion exceeds equilibrium")]
+            byp = {p["parameter"]: p for p in out["parameters"]}
+            assert byp["design.T"]["cost_swing_pct"] == 0 and byp["price.feed"]["cost_swing_pct"] == 150
+            a19.render(h)
+            assert "Bounds where the reference plant is infeasible" in (h.ws / "report.md").read_text(encoding="utf-8")
+    finally:
+        bm._sensitivity_items = old
+
+
 def t7_wiring():
     src = (A / "runner.py").read_text(encoding="utf-8")
     for s in ("tools = tools + a19.A19_TOOLS", "instructions += a19.PROMPT", "a19.CLOSEOUT_TOOLS",
@@ -254,4 +317,7 @@ if __name__ == "__main__":
             print(f"{i} {t.__name__}: ok")
         t7_wiring()
         print("7 t7_wiring: ok")
-    print("A19 validation: 7/7 PASS")
+        for i, t in enumerate((t8_write_window, t9_sensitivity_infeasible), 8):
+            t(tmp)
+            print(f"{i} {t.__name__}: ok")
+    print("A19 validation: 9/9 PASS")
