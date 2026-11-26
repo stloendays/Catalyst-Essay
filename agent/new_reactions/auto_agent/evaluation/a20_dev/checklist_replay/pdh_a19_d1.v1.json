@@ -1,0 +1,117 @@
+[
+ {
+  "attempt": 1,
+  "seconds": 29.1,
+  "checklist": {
+   "C1": "pass",
+   "C2": "pass",
+   "C3": "fail",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The extracted conversion and selectivity values match values shown in the corresponding OCR tables, while values not present in the excerpts are not contradicted.",
+   "C2": "The cited industrial evidence supports a 750,000 t/y PDH plant, low-pressure moving-bed reaction, 20 bar downstream compression, hydrogen recovery and C3 fractionation/recycle.",
+   "C3": "Activation energy and the reversible reaction concept are cited, but the rate-law reaction orders are not identified as sourced model inputs and the pressure extrapolation beyond the 1.01325 bar records is only qualitatively justified.",
+   "C4": "The operating-window decisions state a retained design of 873.15 K, 2.0 bar and 0.35 conversion, whereas the supplied model uses 889.7114918648559 K, 1.8018931464325931 bar and 0.28359627283786015 conversion.",
+   "C5": "There are no prior program-issue answers requiring evaluation."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:product-gas-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.5311 GJ/t of unit 'product gas compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0058,
+     "d_energy_pct": 0.0374,
+     "rank_changed": false,
+     "method": "cooling duty 0.5311 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 3.757 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:C3",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "Activation energy and the reversible reaction concept are cited, but the rate-law reaction orders are not identified as sourced model inputs and the pressure extrapolation beyond the 1.01325 bar records is only qualitatively justified.",
+    "check_suggested": "documentation fix: Add an explicit citation and source location for the adopted rate law and every reaction order, and document the quantitative basis and uncertainty for extrapolating from 1.01325 bar records to the 1.8018931464325931 bar reference pressure.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The operating-window decisions state a retained design of 873.15 K, 2.0 bar and 0.35 conversion, whereas the supplied model uses 889.7114918648559 K, 1.8018931464325931 bar and 0.28359627283786015 conversion.",
+    "check_suggested": "documentation fix: Correct the operating_window decision records so their stated retained design and numerical rationale match the model values actually used, or update the model and all dependent outputs to the explicitly retained 873.15 K, 2.0 bar and 0.35-conversion design.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 26313,
+  "critic_out": 1108
+ },
+ {
+  "attempt": 2,
+  "seconds": 29.1,
+  "checklist": {
+   "C1": "pass",
+   "C2": "pass",
+   "C3": "pass",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The sampled Pt3Ga and 3GaK conversion/selectivity values match the corresponding table cycles, the reported 893.15 K condition matches 620 °C, and the MnII/SiO2 excerpt does not expose enough row data to contradict its extracted values.",
+   "C2": "The cited 750,000 t/y industrial PDH basis, low-pressure moving-bed reaction route, hydrogen recovery and 20-bar C3 separation/fractionation route are consistent with the modeled flowsheet and scale.",
+   "C3": "The reversible PDH driving-force formulation and apparent activation-energy basis are cited, and P6 shows the reference temperature is within the sampled range while the pressure extrapolation is explicitly identified and bounded by the industrial low-pressure design basis.",
+   "C4": "The operating-window decisions claim a retained 873.15 K, 2.0 bar and 0.35 conversion design, whereas the model actually uses 889.711 K, 1.802 bar and 0.2836 conversion, and the separation decision also mentions 18.34 bar while the model uses 20 bar.",
+   "C5": "No answers to earlier program issues are supplied, so there are no exception decisions to assess."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:product-gas-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.5311 GJ/t of unit 'product gas compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0058,
+     "d_energy_pct": 0.0374,
+     "rank_changed": false,
+     "method": "cooling duty 0.5311 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 3.757 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The operating-window decisions claim a retained 873.15 K, 2.0 bar and 0.35 conversion design, whereas the model actually uses 889.711 K, 1.802 bar and 0.2836 conversion, and the separation decision also mentions 18.34 bar while the model uses 20 bar.",
+    "check_suggested": "documentation fix: Correct the operating_window decision records so their stated choice, alternative and rationale consistently identify the values actually used by the model, or explicitly document that the listed retained design was not the executed model case.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 26313,
+  "critic_out": 1464
+ }
+]

@@ -1,0 +1,158 @@
+[
+ {
+  "attempt": 1,
+  "seconds": 35.3,
+  "checklist": {
+   "C1": "pass",
+   "C2": "fail",
+   "C3": "fail",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The sampled conversion, selectivity, temperature, and catalyst values are supported by the quoted OCR tables and experimental conditions; pressure and y_key values are not shown in the excerpts and therefore do not constitute failures.",
+   "C2": "The published separation factors are based on a 90 mol% propylene feed, whereas the modeled C3 splitter feed is about 28.4 mol% propylene, and no documented correction for this composition difference is applied.",
+   "C3": "Only an activation-energy range is cited, while the rate-law reaction orders and their source are not identified, and the reference pressure is extrapolated by a factor of 1.778 beyond the sampled records without a quantitative justification.",
+   "C4": "The operating-window decisions claim a retained design of 873.15 K, 2.0 bar and 0.35 conversion with 23.87 GJ/t, but the supplied model uses 889.7114918648559 K, 1.8018931464325931 bar, 0.28359627283786015 conversion and 28.379390318254686 GJ/t.",
+   "C5": "There are no earlier program-issue answers to evaluate."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:product-gas-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.5311 GJ/t of unit 'product gas compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0058,
+     "d_energy_pct": 0.0374,
+     "rank_changed": false,
+     "method": "cooling duty 0.5311 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 3.757 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:C2",
+    "severity": "major",
+    "source": "checklist",
+    "issue": "The published separation factors are based on a 90 mol% propylene feed, whereas the modeled C3 splitter feed is about 28.4 mol% propylene, and no documented correction for this composition difference is applied.",
+    "check_suggested": "function fix: Correct the C3 splitter energy calculation so the published reboiler and condenser factors are adjusted for the modeled feed composition, pressure, recovery and scale, or implement a validated separation model rather than applying the source factors directly.",
+    "impact": {
+     "d_cost_pct": null,
+     "d_energy_pct": null,
+     "rank_changed": false,
+     "method": "function fix: impact pending; give it with estimate_impact",
+     "pending": true
+    }
+   },
+   {
+    "id": "r1:C3",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "Only an activation-energy range is cited, while the rate-law reaction orders and their source are not identified, and the reference pressure is extrapolated by a factor of 1.778 beyond the sampled records without a quantitative justification.",
+    "check_suggested": "documentation fix: Add the cited rate-law equation, reaction orders and source location, and document a quantitative validation or uncertainty bound for extrapolating from 1.01325 bar to 1.8018931464325931 bar.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The operating-window decisions claim a retained design of 873.15 K, 2.0 bar and 0.35 conversion with 23.87 GJ/t, but the supplied model uses 889.7114918648559 K, 1.8018931464325931 bar, 0.28359627283786015 conversion and 28.379390318254686 GJ/t.",
+    "check_suggested": "documentation fix: Revise the operating-window decision records so their selected design, energy comparison and rationale match the actual model inputs and outputs, or provide the missing model artifact that implements the stated retained design.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 26343,
+  "critic_out": 1511
+ },
+ {
+  "attempt": 2,
+  "seconds": 32.7,
+  "checklist": {
+   "C1": "pass",
+   "C2": "fail",
+   "C3": "fail",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "All sampled values that are visible in the supplied OCR agree with a reported table entry, and values not explicitly visible in an excerpt do not provide grounds for failure.",
+   "C2": "The published C3 separation energy factors were derived for a 90 mol% propylene feed but are applied to the model feed at approximately 28.4 mol% propylene without a composition correction.",
+   "C3": "Although the activation-energy range and laboratory records are cited, the reference pressure is extrapolated by a factor of 1.778 beyond all sampled records and the supplied files do not provide a quantitative pressure correction or validation for the transferred rate law and reaction orders.",
+   "C4": "The operating-window decision states 873.15 K, 2.0 bar and 0.35 conversion, whereas the model uses 889.711 K, 1.8019 bar and 0.2836 conversion.",
+   "C5": "There are no supplied earlier program-check answers to evaluate."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:product-gas-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.5311 GJ/t of unit 'product gas compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0058,
+     "d_energy_pct": 0.0374,
+     "rank_changed": false,
+     "method": "cooling duty 0.5311 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 3.757 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:C2",
+    "severity": "major",
+    "source": "checklist",
+    "issue": "The published C3 separation energy factors were derived for a 90 mol% propylene feed but are applied to the model feed at approximately 28.4 mol% propylene without a composition correction.",
+    "check_suggested": "function fix: Correct the C3 splitter energy calculation for the difference between the published 90 mol% propylene source feed and the modeled feed composition, or use a separation-energy correlation valid for the modeled composition.",
+    "impact": {
+     "d_cost_pct": null,
+     "d_energy_pct": null,
+     "rank_changed": false,
+     "method": "function fix: impact pending; give it with estimate_impact",
+     "pending": true
+    }
+   },
+   {
+    "id": "r1:C3",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "Although the activation-energy range and laboratory records are cited, the reference pressure is extrapolated by a factor of 1.778 beyond all sampled records and the supplied files do not provide a quantitative pressure correction or validation for the transferred rate law and reaction orders.",
+    "check_suggested": "documentation fix: Document a source-supported rate law including reaction orders and provide a quantitative, validated justification or bounded uncertainty treatment for extrapolating from the 1.01325 bar records to the 1.8019 bar reference pressure.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The operating-window decision states 873.15 K, 2.0 bar and 0.35 conversion, whereas the model uses 889.711 K, 1.8019 bar and 0.2836 conversion.",
+    "check_suggested": "documentation fix: Correct the operating-window decision record so its selected design values and rationale agree with the values actually used in physics.reactor and the moving bed PDH reactor train, or explicitly document that the model has been changed to the stated retained design.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 26343,
+  "critic_out": 1651
+ }
+]

@@ -179,6 +179,22 @@ def t3_request_critique(tmp):
     assert a20.impact_of_params(h, {"nope": 1})["error"].startswith("KeyError")
     m = h._load_model()
     assert m.PARAMS["cat"] == 2.0
+    # record corrections: the record's own cost and the ranking; documentation fixes change no number
+    recs = h._records()
+    imp = a20.impact_of_record(h, recs, dict(record="p1#0", field="X", value=0.4))
+    assert imp["d_cost_pct"] == 0.0 and not imp["rank_changed"] and a20.level(imp) == "record", imp
+    assert a20.level(a20.impact_of_record(h, recs, dict(record="p1#0", field="catalyst", value=1))) == "major"
+    assert a20.level(a20.impact_of_record(h, recs, dict(record="p9#0", field="X", value=1))) == "major"
+    h2 = Stub(h.ws.parent / "t3b")
+    h2.critic_answers = [dict(checklist=[
+        _item("C1", "fail", dict(kind="record", record="p2#0", field="S", value=0.9)), _item("C2", "pass"),
+        _item("C3", "pass"), _item("C4", "fail", dict(kind="documentation", description="decision cites 600 K")),
+        _item("C5", "not_applicable")])]
+    h2.b_request_critique()
+    rnd = json.loads((h2.ws / "critique.json").read_text(encoding="utf-8"))["rounds"][0]
+    sev = {i["id"]: i["severity"] for i in rnd["issues"] if i["source"] == "checklist"}
+    assert sev == {"r1:C1": "record", "r1:C4": "record"}, sev
+    assert len(h2.critic_payloads) == 1 and rnd["unchecked"] == []
     return h
 
 
