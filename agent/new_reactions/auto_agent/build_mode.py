@@ -455,7 +455,11 @@ class BuildMixin:
         return json.dumps([self.b_resolve_debt(**item) for item in items])
 
     def b_respond_critiques(self, items):
-        return json.dumps([self.b_respond_critique(**item) for item in items])
+        if not a19_on(self):
+            return json.dumps([self.b_respond_critique(**item) for item in items])
+        out = [self._record_response(**item) for item in items]      # A19: one reviewer check for the batch
+        rejected = [json.loads(o)["id"] for o in out if not o.startswith("refused") and json.loads(o).get("response", {}).get("action") == "rejected"]
+        return json.dumps(dict(answers=out, reviewer_check=self._check_rejections(rejected)))
 
     # ---------------- guarded script runner and download block
     def b_submit_flowsheet(self):
@@ -1009,14 +1013,16 @@ class BuildMixin:
         p.write_text(json.dumps(d, indent=2), encoding="utf-8")
         return json.dumps(row)
 
-    def _critic_call(self, payload):
+    def _critic_call(self, payload, instructions=None):
         import llm_route
         router = llm_route.Router(CRITIC_MODEL)
+        if instructions is None:
+            instructions = CRITIC_INSTRUCTIONS + (lean_chem.CRITIC_ADDENDUM if lean_chem.enabled(self) else "")
 
         def call(client):   # API-YES ChatGPT-account routes accept only streamed Responses calls
             done = None
             for ev in client.responses.create(model=CRITIC_MODEL, store=False, stream=True,
-                                              instructions=CRITIC_INSTRUCTIONS + (lean_chem.CRITIC_ADDENDUM if lean_chem.enabled(self) else ""), input=[{"role": "user", "content": json.dumps(payload)}],
+                                              instructions=instructions, input=[{"role": "user", "content": json.dumps(payload)}],
                                               text={"format": {"type": "json_object"}}):
                 if getattr(ev, "type", "") == "response.completed":
                     done = ev.response
@@ -1056,14 +1062,31 @@ class BuildMixin:
         return json.dumps(result)
 
     def b_respond_critique(self, id, action, note):
+        out = self._record_response(id, action, note)
+        if a19_on(self) and action == "rejected" and not out.startswith("refused"):
+            return json.dumps(dict(answer=out, reviewer_check=self._check_rejections([id])))   # A19
+        return out
+
+    def _record_response(self, id, action, note):
         if action not in ("fixed", "rejected") or not note.strip():
             raise ValueError("response needs action and note")
         p = self.ws / "critique.json"
         doc = json.loads(p.read_text(encoding="utf-8"))
         issue = next(x for r in doc["rounds"] for x in r["issues"] if x["id"] == id)
+        if a19_on(self) and action == "rejected" and a19.rejection_refused(issue):
+            return "refused: " + a19.rejection_refused(issue)
         issue["response"] = dict(action=action, note=note, time=datetime.now().isoformat())
         p.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         return json.dumps(issue)
+
+    def _check_rejections(self, ids):
+        checks = a19.check_rejections(self, ids)
+        reopened = [c["id"] for c in checks if c["verdict"] == "reopened"]
+        if reopened:
+            checks.append(dict(note=f"reopened by the reviewer: {reopened}. They count as unanswered: fix the model "
+                                    "and answer 'fixed', or reject again with evidence from the files "
+                                    f"(at most {a19.REJECTION_CHECKS} reviewer checks per issue)."))
+        return checks
 
     def build_finish_errors(self):
         if not self._is_v3():

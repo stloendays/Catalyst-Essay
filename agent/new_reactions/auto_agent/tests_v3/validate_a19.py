@@ -296,6 +296,56 @@ def t9_sensitivity_infeasible(tmp):
         bm._sensitivity_items = old
 
 
+def t10_rejection_check(tmp):
+    h = Stub(tmp / "rc")
+    files(h)
+    crit = json.loads((h.ws / "critique.json").read_text(encoding="utf-8"))
+    crit["rounds"][0]["issues"].append(dict(id="r1:inventory", severity="major", unit_or_item="reactor",
+                                            issue="catalyst inventory too large", check_suggested="productivity"))
+    (h.ws / "critique.json").write_text(json.dumps(crit), encoding="utf-8")
+
+    class M:
+        @staticmethod
+        def reference():
+            return {"physics": {"x": 1}, "parts": {"feed": 1.0}}
+    h._load_model = lambda: M
+    seen = []
+
+    def critic(payload, instructions=None):
+        seen.append((payload, instructions))
+        return {"checks": [{"id": "r1:balance", "verdict": "upheld", "reason": "balance closes in flowsheet"},
+                           {"id": "r1:inventory", "verdict": "reopened", "reason": "restates the model floor"}]}, 100, 20
+    h._critic_call = critic
+    out = json.loads(h.b_respond_critiques([dict(id="r1:balance", action="rejected", note="closes"),
+                                            dict(id="r1:inventory", action="rejected", note="matches our floor")]))
+    assert len(seen) == 1 and seen[0][1] == a19.CHECK_INSTRUCTIONS and len(seen[0][0]["rejected"]) == 2
+    assert "model.py" in seen[0][0] and seen[0][0]["parts"] == {"feed": 1.0}
+    verdicts = {c["id"]: c["verdict"] for c in out["reviewer_check"] if "id" in c}
+    assert verdicts == {"r1:balance": "upheld", "r1:inventory": "reopened"}
+    assert a19.open_review(h.ws) == ["r1:inventory"] and h.tok["critic_in"] == 100
+    # second rejection is checked again; after two reopenings a third rejection is refused, 'fixed' is accepted
+    json.loads(h.b_respond_critique("r1:inventory", "rejected", "still the floor"))
+    assert a19.open_review(h.ws) == ["r1:inventory"]
+    assert h.b_respond_critique("r1:inventory", "rejected", "again").startswith("refused: the reviewer reopened")
+    h.b_respond_critique("r1:inventory", "fixed", "productivity from records")
+    assert a19.open_review(h.ws) == [] and len(seen) == 2
+    a19.render(h)
+    text = (h.ws / "report.md").read_text(encoding="utf-8")
+    assert "reviewer reopened: restates the model floor" in text and "reviewer check: upheld" in text
+    # a failed reviewer call leaves the rejection answered and marks it unchecked
+    h2 = Stub(tmp / "rc2")
+    files(h2)
+    h2._load_model = lambda: M
+    h2._critic_call = lambda payload, instructions=None: (_ for _ in ()).throw(RuntimeError("quota"))
+    r = json.loads(h2.b_respond_critique("r1:balance", "rejected", "closes"))
+    assert r["reviewer_check"][0]["verdict"] == "unchecked" and a19.open_review(h2.ws) == []
+    # A18 workspaces: no reviewer call
+    h3 = Stub(tmp / "rc3", amendment="A18")
+    files(h3)
+    h3._critic_call = lambda *a, **k: 1 / 0
+    assert json.loads(h3.b_respond_critique("r1:balance", "rejected", "closes"))["response"]["action"] == "rejected"
+
+
 def t7_wiring():
     src = (A / "runner.py").read_text(encoding="utf-8")
     for s in ("tools = tools + a19.A19_TOOLS", "instructions += a19.PROMPT", "a19.CLOSEOUT_TOOLS",
@@ -317,7 +367,7 @@ if __name__ == "__main__":
             print(f"{i} {t.__name__}: ok")
         t7_wiring()
         print("7 t7_wiring: ok")
-        for i, t in enumerate((t8_write_window, t9_sensitivity_infeasible), 8):
+        for i, t in enumerate((t8_write_window, t9_sensitivity_infeasible, t10_rejection_check), 8):
             t(tmp)
             print(f"{i} {t.__name__}: ok")
-    print("A19 validation: 9/9 PASS")
+    print("A19 validation: 10/10 PASS")
