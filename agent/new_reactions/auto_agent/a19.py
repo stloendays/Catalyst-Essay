@@ -39,7 +39,7 @@ FIELDS = {
 }
 REPORT_FIELDS_FILE = "report_fields.json"
 NUMBERS_FILE = "report_numbers.json"
-CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "replace_function", "check_model", "check_atomic",
+CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "estimate_impact", "replace_function", "check_model", "check_atomic",
                   "run_analysis", "run_sensitivity", "run_three_optima", "fill_report", "read_file", "revise_workflow",
                   "resolve_debt", "resolve_debts", "assess_assumptions", "finish"}
 
@@ -130,8 +130,9 @@ def selectivity_default(ws):
 def open_review(ws):
     """Unanswered major critique issues."""
     crit = _json(Path(ws) / "critique.json") or {}
+    levels = ("major", "minor") if crit.get("amendment") == "A20" else ("major",)     # A20: minor issues need an answer too
     return [i.get("id") for r in crit.get("rounds", []) for i in r.get("issues", [])
-            if i.get("severity") == "major" and not i.get("response")]
+            if i.get("severity") in levels and not i.get("response")]
 
 
 REJECTION_CHECKS = 2           # reviewer checks of rejections per issue; after two reopenings only 'fixed' is accepted
@@ -385,6 +386,10 @@ def render(h, closing=False):
         for i in issues:
             resp = i.get("response") or {}
             L.append(f"- [{i.get('severity')}] {i.get('id')}: {str(i.get('issue', ''))[:400]}")
+            imp = i.get("impact") or {}
+            if imp:                            # A20: graded by cost impact
+                L.append(f"  - impact: cost {imp.get('d_cost_pct')} %, energy {imp.get('d_energy_pct')} %, ranking changed "
+                         f"{imp.get('rank_changed')} ({str(imp.get('method', ''))[:200]})")
             for rj in i.get("rejections", []):
                 L.append(f"  - rejected: {str(rj.get('note', ''))[:400]}")
                 L.append(f"    - reviewer reopened: {str(rj.get('check', ''))[:400]}")

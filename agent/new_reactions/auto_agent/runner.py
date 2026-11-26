@@ -120,6 +120,7 @@ import feedback  # noqa: E402
 import a18_state  # noqa: E402
 import a19  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
+NUS_FETCH_TIMEOUT_S = 900
 
 
 class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
@@ -293,6 +294,18 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             return dict(doi=doi, status="not in OpenAlex")
         urls = list(dict.fromkeys(l.get("pdf_url") for l in [w.get("best_oa_location") or {}] + (w.get("locations") or [])
                                   if l and l.get("pdf_url")))
+        from build_mode import a20_on
+        if a20_on(self):                       # A20: Europe PMC copy of papers deposited in PMC
+            try:
+                q = urllib.parse.quote(f'DOI:"{doi}"')
+                e = json.load(urllib.request.urlopen(urllib.request.Request(
+                    f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={q}&format=json&resultType=lite",
+                    headers={"User-Agent": "catalyst-essay-agent"}), timeout=30))
+                for hit in (e.get("resultList") or {}).get("result") or []:
+                    if hit.get("pmcid") and (hit.get("doi") or "").lower() == doi.lower():
+                        urls.append(f"https://europepmc.org/articles/{hit['pmcid']}?pdf=render")
+            except Exception:  # noqa: BLE001
+                pass
         title_words = re.findall(r"[a-z]{5,}", (w.get("title") or "").lower())[:6]
         for u in urls:
             try:
@@ -321,6 +334,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         """A15: the shared paper library is checked first (no download for a DOI it holds); open-access downloads run in
         parallel threads (ch4_v36_t14 spent 1117 s downloading one DOI after another); new checked PDFs join the library."""
         import paper_library
+        from build_mode import a20_on
+        a20 = a20_on(self)
         res, failed, todo = {}, [], []
         for doi in dois:
             dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
@@ -328,6 +343,19 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 res[doi] = dict(doi=doi, status="ok", file=dst.name)
             elif paper_library.get_pdf(doi, dst):
                 res[doi] = dict(doi=doi, status="ok", file=dst.name, route="paper library")
+            elif a20 and (pub := paper_library.user_download_publisher(doi)):
+                # A20 (user 2026-11-26): no automated download from publishers with a bot check; a copy already on
+                # this machine is used, otherwise the DOI is listed for the user and the agent chooses another paper
+                title = self._title(doi)
+                if paper_library.find_local(doi, title) and paper_library.get_pdf(doi, dst):
+                    res[doi] = dict(doi=doi, status="ok", file=dst.name, route="local copy")
+                else:
+                    paper_library.want(doi, title, self.ws.name, pub)
+                    res[doi] = dict(doi=doi, status="user_download", publisher=pub,
+                                    note=f"{pub} blocks automated downloads; listed for the user (not available in "
+                                         "this run): choose another paper")
+            elif a20 and paper_library.find_local(doi, self._title(doi)) and paper_library.get_pdf(doi, dst):
+                res[doi] = dict(doi=doi, status="ok", file=dst.name, route="local copy")
             else:
                 todo.append(doi)
         from concurrent.futures import ThreadPoolExecutor
@@ -348,8 +376,18 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 time.sleep(5)
             NUS_LOCK.write_text(str(os.getpid()))
             try:
-                subprocess.run(["cmd", "/c", NUS_FETCH, "fetch", "-f", str(lst), "-o", str(self.ws / "pdf"), "--headless"],
-                               capture_output=True, timeout=900)
+                # nh3dec_a19_r1: subprocess.run(capture_output, timeout) ended only the cmd wrapper on Windows; nus-fetch
+                # kept the pipes open and the run waited 23 min. The output now goes to a file and the whole process
+                # tree is ended at the deadline.
+                with open(self.ws / "pdf" / "_nus_fetch.log", "ab") as log:
+                    proc = subprocess.Popen(["cmd", "/c", NUS_FETCH, "fetch", "-f", str(lst), "-o", str(self.ws / "pdf"),
+                                             "--headless"], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    try:
+                        proc.wait(timeout=NUS_FETCH_TIMEOUT_S)
+                    except subprocess.TimeoutExpired:
+                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+                        proc.wait(timeout=60)
             finally:
                 NUS_LOCK.unlink(missing_ok=True)
             man = self.ws / "pdf" / "manifest.csv"
@@ -369,6 +407,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 else:
                     res.append(dict(doi=doi, status="failed", note=(r or {}).get("note", "")[:80] if r else "no PDF"))
         return json.dumps(res)
+
+    def _title(self, doi):
+        try:
+            w = json.load(urllib.request.urlopen(urllib.request.Request("https://api.openalex.org/works/doi:" + doi,
+                          headers={"User-Agent": "catalyst-essay-agent"}), timeout=30))
+            return w.get("title") or ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def t_ocr_papers(self):
         """A15: a PDF whose bytes were parsed before by the same OCR script and settings gets the cached parse from the
@@ -525,6 +571,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             if a19_on(self):                       # A19: review before convergence, report template, close-out
                 tools = tools + a19.A19_TOOLS
                 instructions += a19.PROMPT
+            from build_mode import a20_on
+            if a20_on(self):                       # A20: fixed review, grading by cost impact
+                import a20
+                tools = tools + [a20.ESTIMATE_TOOL]
+                instructions += a20.PROMPT
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],

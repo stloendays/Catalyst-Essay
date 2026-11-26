@@ -29,7 +29,7 @@ RESULT_FILES = ("analysis.json", "sensitivity.json", "model_check.json", "three_
                 "records.csv", "sources.csv", "basis.json", "flowsheet.json", "estimates.json", CORRECTIONS_FILE,
                 "design_opt.json", "interface_check.json", "module_coverage.json", "idaes_check.json",
                 "evidence_debt.json", "critique.json", "selectivity_basis.json", "costs.csv", "energy_ledger.csv",
-                "capex_ledger.csv")
+                "capex_ledger.csv", "review_checks.json")
 
 
 def _json(p, default=None):

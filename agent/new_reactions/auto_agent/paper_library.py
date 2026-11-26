@@ -74,6 +74,81 @@ def add_pdf(doi, path, route, run="", root=None):
     return True
 
 
+# ------------------------------------------------------------------ A20: local copies, user downloads
+# Publishers that answer automated downloads with a bot check (user 2026-11-26: "Elsevier 论文下载不了的，可以由我来下载，
+# 在开始之前，但是如果是之前下载过的，就直接本地打开就行"). Their DOIs are not fetched by the harness: a copy already on this
+# machine is used; otherwise the DOI goes to wanted.csv for the user, who saves the PDFs into inbox/.
+USER_DOWNLOAD_PREFIXES = {"10.1016/": "Elsevier", "10.3390/": "MDPI"}
+RUNS = Path(os.environ.get("AGENT_RUNS", r"D:\agent_runs"))
+
+
+def user_download_publisher(doi):
+    d = doi.lower()
+    return next((v for k, v in USER_DOWNLOAD_PREFIXES.items() if d.startswith(k)), None)
+
+
+def _is_pdf(p):
+    try:
+        with open(p, "rb") as f:
+            return f.read(4) == b"%PDF" and Path(p).stat().st_size >= 1000
+    except OSError:
+        return False
+
+
+def _pdf_text(p, pages=2):
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(str(p))
+    try:
+        return " ".join(pdf[i].get_textpage().get_text_range() for i in range(min(pages, len(pdf)))).lower()
+    finally:
+        pdf.close()
+
+
+def find_local(doi, title="", root=None):
+    """A PDF of this DOI already on the machine: earlier run folders (<runs>/*/pdf/<slug>.pdf) or the user's inbox
+    (<library>/inbox/*.pdf, matched by the DOI or the title words on the first two pages). The hit joins the library."""
+    root = Path(root or ROOT)
+    name = slug(doi) + ".pdf"
+    for p in sorted(RUNS.glob(f"*/pdf/{name}")):
+        if _is_pdf(p):
+            add_pdf(doi, p, "local run copy", p.parent.parent.name, root)
+            return p
+    words = re.findall(r"[a-z]{5,}", (title or "").lower())[:6]
+    for p in sorted((root / "inbox").glob("*.pdf")):
+        if not _is_pdf(p):
+            continue
+        try:
+            txt = _pdf_text(p)
+        except Exception:  # noqa: BLE001
+            continue
+        if doi.lower() in txt or (words and sum(w in txt for w in words) >= max(3, len(words) - 1)):
+            add_pdf(doi, p, "user download (inbox)", "", root)
+            return p
+    return None
+
+
+def want(doi, title, run, publisher, root=None):
+    """Record a DOI the user should download (one row per DOI; later runs add their name)."""
+    import csv
+    root = Path(root or ROOT)
+    root.mkdir(parents=True, exist_ok=True)
+    f = root / "wanted.csv"
+    with _LOCK:
+        rows = list(csv.DictReader(open(f, encoding="utf-8-sig"))) if f.exists() else []
+        hit = next((r for r in rows if r["doi"].lower() == doi.lower()), None)
+        if hit:
+            if run and run not in hit["runs"].split(";"):
+                hit["runs"] = ";".join(x for x in (hit["runs"], run) if x)
+        else:
+            rows.append(dict(doi=doi, publisher=publisher, title=(title or "")[:200], runs=run,
+                             first_wanted=datetime.now().isoformat(timespec="seconds"),
+                             link=f"https://doi.org/{doi}"))
+        with open(f, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=["doi", "publisher", "title", "runs", "first_wanted", "link"])
+            w.writeheader()
+            w.writerows(rows)
+
+
 def ocr_key(pdf, script, scale):
     return f"{_sha(pdf)[:24]}_{_sha(script)[:12]}_{scale}"
 

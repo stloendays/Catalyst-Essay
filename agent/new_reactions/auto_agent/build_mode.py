@@ -75,11 +75,12 @@ import a17_tools
 import a18_state
 import a19
 import a19_tools
+import a20
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A19"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template are on from these values
-A16, A17, A18, A19 = "A16", "A17", "A18", "A19"
+FEEDBACK_AMENDMENT = "A20"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review are on from these values
+A16, A17, A18, A19, A20 = "A16", "A17", "A18", "A19", "A20"
 
 
 def feedback_on(h):
@@ -100,6 +101,11 @@ def a18_on(h):
 def a19_on(h):
     """A19 review before convergence, close-out, report template and declared selectivity for builds stamped A19+."""
     return registry.enabled(h) and getattr(h, "amendment", "") >= A19
+
+
+def a20_on(h):
+    """A20 fixed review (program checks, checklist reviewer, grading by cost impact) for builds stamped A20+."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A20
 
 
 def modeling_brief(h):
@@ -461,6 +467,7 @@ class BuildMixin:
             return json.dumps([self.b_respond_critique(**item) for item in items])
         out = [self._record_response(**item) for item in items]      # A19: one reviewer check for the batch
         rejected = [json.loads(o)["id"] for o in out if not o.startswith("refused") and json.loads(o).get("response", {}).get("action") == "rejected"]
+        rejected = [i for i in rejected if self._recheck(i)]
         return json.dumps(dict(answers=out, reviewer_check=self._check_rejections(rejected)))
 
     # ---------------- guarded script runner and download block
@@ -604,6 +611,9 @@ class BuildMixin:
         if a19_on(self):
             cfg["corrections"] = a19_tools.corrections_map(self.ws)      # A19: literature corrections
         return cfg
+
+    def b_estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation):
+        return a20.estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation)
 
     def b_fill_report(self, field, text):
         return a19.fill_report(self, field, text)
@@ -837,6 +847,11 @@ class BuildMixin:
         if self.build_version >= "V3.3.1":
             write_ledgers(self.ws, ref)
         (self.ws / "model_check.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
+        if a20_on(self):                       # A20: program checks P1-P6 (review_checks.json); they do not fail the gate
+            try:
+                res["review_checks"] = a20.summary(a20.program_checks(self, ref, recs))
+            except Exception as e:  # noqa: BLE001
+                res["review_checks"] = f"program checks failed: {type(e).__name__}: {str(e)[:200]}"
         return json.dumps(slim_for_agent(res) if feedback_on(self) else res, default=str)
 
     # ---------------- analysis with the agent's model and the NCE metrics
@@ -1070,6 +1085,8 @@ class BuildMixin:
         return json.loads(response.output_text), response.usage.input_tokens, response.usage.output_tokens
 
     def b_request_critique(self):
+        if a20_on(self):                       # A20: program issues + fixed checklist, graded by cost impact
+            return a20.request_critique(self)
         path = self.ws / "critique.json"
         doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"rounds": []}
         if len(doc["rounds"]) >= 2:
@@ -1104,7 +1121,7 @@ class BuildMixin:
 
     def b_respond_critique(self, id, action, note):
         out = self._record_response(id, action, note)
-        if a19_on(self) and action == "rejected" and not out.startswith("refused"):
+        if a19_on(self) and action == "rejected" and not out.startswith("refused") and self._recheck(id):
             return json.dumps(dict(answer=out, reviewer_check=self._check_rejections([id])))   # A19
         return out
 
@@ -1119,6 +1136,14 @@ class BuildMixin:
         issue["response"] = dict(action=action, note=note, time=datetime.now().isoformat())
         p.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         return json.dumps(issue)
+
+    def _recheck(self, id):
+        """A20: only major issues get the reviewer rejection check (minor and record issues need an answer only)."""
+        if not (a20_on(self) and a20.is_a20_critique(self.ws)):
+            return True
+        doc = json.loads((self.ws / "critique.json").read_text(encoding="utf-8"))
+        issue = next((x for r in doc["rounds"] for x in r["issues"] if x["id"] == id), {})
+        return issue.get("severity") == "major"
 
     def _check_rejections(self, ids):
         checks = a19.check_rejections(self, ids)
@@ -1183,7 +1208,8 @@ class BuildMixin:
         for r in critique["rounds"]:
             if not r.get("completed"):
                 errors.append("incomplete critique round")
-            errors += ["unanswered major: " + x["id"] for x in r["issues"] if x["severity"] == "major" and not x.get("response")]
+            blocking = a20.BLOCKING if (a20_on(self) and critique.get("amendment") == a20.A20) else ("major",)
+            errors += [f"unanswered {x['severity']}: " + x["id"] for x in r["issues"] if x["severity"] in blocking and not x.get("response")]
         if getattr(self, "atomic", False):
             for name in ("atomic_check.json", "three_optima.json"):
                 p = self.ws / name

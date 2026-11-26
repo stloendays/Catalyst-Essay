@@ -201,7 +201,7 @@ def stage_allowed(stage, hybrid=False):
     elif stage in ('model_code', 'model_checks', 'atomic_model'):
         allowed |= MODEL
     elif stage == 'feedback':
-        allowed |= MODEL | {'assess_assumptions', 'resolve_debt', 'resolve_debts', 'request_critique', 'respond_critique', 'respond_critiques'}
+        allowed |= MODEL | {'assess_assumptions', 'resolve_debt', 'resolve_debts', 'request_critique', 'respond_critique', 'respond_critiques', 'estimate_impact'}
     elif stage in ('analysis', 'report'):
         allowed |= {'run_analysis', 'run_sensitivity', 'run_three_optima', 'run_python', 'check_model'}
     return allowed
