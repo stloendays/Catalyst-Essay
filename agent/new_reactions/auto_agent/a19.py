@@ -1,0 +1,330 @@
+"""Amendment A19 (user 2026-11-26): review before convergence, a bounded close-out, a report template, and a declared
+stoichiometric selectivity. Generic: no reaction, catalyst or plant names.
+
+1 Feedback stop (a) of A18 (three feedback iterations without a substantive model change) counts only while no major
+  critique issue is unanswered: answering a critique changes no model line, and under A18 those turns counted as
+  "unchanged" and ended runs with the review open (ch4_a18_d1b: 6 major issues unanswered).
+2 Close-out: when a feedback stop is reached and a major critique issue is unanswered or a report field is empty, the
+  harness runs run_analysis, run_sensitivity (and run_three_optima), renders report.md, resets the context to the run
+  state and the open items, and gives the agent at most CLOSEOUT_USD and CLOSEOUT_TURNS to answer the review (fixing
+  the model where an issue is a real error) and fill the report fields. Then the run ends as under A18.
+3 Report template: report.md is rendered by the harness from the workspace files (records per paper, parameter table,
+  reference plant, ranking, attribution, sensitivity, uncertainties, check warnings, critique and answers); the agent
+  writes only the four interpretation fields with fill_report. write_file on report.md is refused.
+4 declare_selectivity: for a reaction whose screened conditions admit a single product set, a record without a printed
+  selectivity or yield takes S = 1 (column S_src = 'stoichiometry'); the reason is kept in selectivity_basis.json.
+  Proposed after the blind round (nh3dec_a18_r1: 11 of 12 papers unusable for a missing selectivity); kept generic.
+"""
+import csv
+import json
+from pathlib import Path
+
+import a18_state
+
+A19 = "A19"
+CLOSEOUT_USD = 3.0
+CLOSEOUT_TURNS = 12
+SELECTIVITY_FILE = "selectivity_basis.json"
+FIELDS = {
+    "answer": ("Answer", "3-6 sentences: the industrial bottleneck, the literature catalyst a plant would choose and "
+                         "whether the paper ranking agrees with the plant ranking, with the numbers below.", 1500),
+    "papers_excluded": ("Papers screened out or without usable records", "one line per paper: DOI and the reason.", 2500),
+    "model_choices": ("Model choices", "mechanism, kinetics, reactor, flowsheet and costing choices with their "
+                                       "justification; what the model does and does not represent.", 3000),
+    "interpretation": ("Interpretation", "the catalyst property that controls the plant cost, how robust the ranking is "
+                                         "to the uncertain parameters, and what the evidence could not support.", 2500),
+}
+REPORT_FIELDS_FILE = "report_fields.json"
+CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "replace_function", "check_model", "check_atomic",
+                  "run_analysis", "run_sensitivity", "run_three_optima", "fill_report", "read_file", "revise_workflow",
+                  "resolve_debt", "resolve_debts", "assess_assumptions", "finish"}
+
+PROMPT = """
+
+A19 (review, report template, close-out): report.md is rendered by the harness from the workspace files (records per
+paper, parameter table, reference plant, ranking, attribution, sensitivity, uncertainties, check warnings, critique and
+answers); do not write it with write_file. Fill only its four text fields with fill_report: answer, papers_excluded,
+model_choices, interpretation (short, with the numbers the report shows). The feedback stop for three iterations without
+a model change counts only once every major critique issue has an answer, so answer the review: fix the model when an
+issue is a real error, reject it with the reason when it is not. When a feedback stop is reached with open review items
+or empty report fields, the harness runs the analysis tools, renders report.md and gives a short close-out (at most
+3 USD) to answer the review and fill the fields. If, under the screened conditions, the reaction can form only one set
+of products, call declare_selectivity with the reason before check_records: records without a printed selectivity then
+take S = 1 (marked 'stoichiometry')."""
+
+
+def _tool(name, description, fields):
+    return {"type": "function", "name": name, "strict": True, "description": description,
+            "parameters": {"type": "object", "additionalProperties": False, "properties": fields, "required": list(fields)}}
+
+
+A19_TOOLS = [
+    _tool("fill_report", "Write one text field of report.md (the rest is rendered from the workspace files): "
+          + "; ".join(f"{k}: {v[1]}" for k, v in FIELDS.items()),
+          dict(field={"type": "string", "enum": list(FIELDS)}, text={"type": "string"})),
+    _tool("declare_selectivity", "Declare that under the screened conditions the reaction forms only one set of "
+          "products, so a record without a printed selectivity or yield takes S = 1 (marked 'stoichiometry'); records "
+          "with a printed selectivity keep it. reason (>= 40 characters) names why no other product can form. Call "
+          "check_records again afterwards.", dict(reason={"type": "string"})),
+]
+
+
+def _json(p):
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# ------------------------------------------------------------------ selectivity
+def declare_selectivity(h, reason):
+    if len((reason or "").strip()) < 40:
+        return "refused: give the reason (>= 40 characters): why no other product can form under the screened conditions"
+    (h.ws / SELECTIVITY_FILE).write_text(json.dumps(dict(S_default=1.0, reason=reason.strip()), indent=1), encoding="utf-8")
+    return json.dumps(dict(S_default=1.0, note="records without a printed selectivity or yield take S = 1 "
+                                               "(S_src 'stoichiometry'); call check_records again"))
+
+
+def selectivity_default(ws):
+    d = _json(Path(ws) / SELECTIVITY_FILE) or {}
+    return d.get("S_default")
+
+
+# ------------------------------------------------------------------ review state
+def open_review(ws):
+    """Unanswered major critique issues."""
+    crit = _json(Path(ws) / "critique.json") or {}
+    return [i.get("id") for r in crit.get("rounds", []) for i in r.get("issues", [])
+            if i.get("severity") == "major" and not i.get("response")]
+
+
+def empty_fields(ws):
+    f = _json(Path(ws) / REPORT_FIELDS_FILE) or {}
+    return [k for k in FIELDS if not str(f.get(k, "")).strip()]
+
+
+# ------------------------------------------------------------------ report
+def _fmt(x, nd=1):
+    if isinstance(x, float):
+        return f"{x:,.{nd}f}" if abs(x) >= 1 or x == 0 else f"{x:.3g}"
+    return "" if x is None else str(x)
+
+
+def _table(head, rows):
+    out = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+    for r in rows:
+        out.append("| " + " | ".join(_fmt(c).replace("|", "/").replace("\n", " ") for c in r) + " |")
+    return out
+
+
+def fill_report(h, field, text):
+    if field not in FIELDS:
+        return f"refused: field must be one of {list(FIELDS)}"
+    text = (text or "").strip()
+    limit = FIELDS[field][2]
+    if not text:
+        return "refused: empty text"
+    if len(text) > limit:
+        return f"refused: {len(text)} characters; at most {limit} for {field}"
+    p = h.ws / REPORT_FIELDS_FILE
+    f = _json(p) or {}
+    f[field] = text
+    p.write_text(json.dumps(f, indent=1, ensure_ascii=False), encoding="utf-8")
+    render(h)
+    return json.dumps(dict(field=field, characters=len(text), still_empty=empty_fields(h.ws)))
+
+
+def render(h, closing=False):
+    """report.md from the workspace files and report_fields.json. Unfilled fields are marked; at the end of the run
+    (closing) they say the run ended before they were written."""
+    ws = h.ws
+    fields = _json(ws / REPORT_FIELDS_FILE) or {}
+    L = ["# Report", "", f"Rendered by the harness from the workspace files (A19); the text fields are the agent's.", ""]
+
+    def field(k):
+        title, hint, _ = FIELDS[k]
+        text = str(fields.get(k, "")).strip()
+        L.extend([f"## {title}", ""])
+        L.append(text if text else ("_(not written: the run ended before this field was filled)_" if closing
+                                    else f"_(to be filled with fill_report {k}: {hint})_"))
+        L.append("")
+
+    field("answer")
+    # records per paper
+    try:
+        with open(ws / "records.csv", encoding="utf-8") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError:
+        rows = []
+    if rows:
+        per = {}
+        for r in rows:
+            p = per.setdefault(r["paper"], [0, 0, 0])
+            p[0] += 1
+            p[1] += r.get("usable") == "True"
+            p[2] += r.get("S_src") == "stoichiometry"
+        L += ["## Literature records", "", f"{len(rows)} records from {len(per)} papers; "
+              f"{sum(v[1] for v in per.values())} usable from {sum(1 for v in per.values() if v[1])} papers.", ""]
+        L += _table(["paper", "records", "usable", "S by stoichiometry"], [[k, *v] for k, v in sorted(per.items())]) + [""]
+        sb = _json(ws / SELECTIVITY_FILE)
+        if sb:
+            L += [f"Selectivity declared by stoichiometry: {sb.get('reason', '')}", ""]
+    field("papers_excluded")
+    field("model_choices")
+    # parameters
+    try:
+        with open(ws / "sources.csv", encoding="utf-8") as fh:
+            src = list(csv.DictReader(fh))
+    except OSError:
+        src = []
+    if src:
+        L += ["## Parameters (sources.csv)", ""]
+        L += _table(["parameter", "value", "unit", "type", "low", "high", "source"],
+                    [[r.get("parameter"), r.get("value"), r.get("unit"), r.get("type"), r.get("low"), r.get("high"),
+                      (r.get("source") or "")[:90]] for r in src[:80]])
+        if len(src) > 80:
+            L.append(f"... {len(src) - 80} more rows in sources.csv")
+        L.append("")
+    # reference plant
+    mc = _json(ws / "model_check.json") or {}
+    ref = mc.get("reference") or {}
+    if ref:
+        L += ["## Reference plant", "", f"{ref.get('name')}: {_fmt(ref.get('cost'))} USD per t product; "
+              f"check_model passed: {mc.get('passed')}.", ""]
+        parts = ref.get("parts") or {}
+        L += _table(["part", "USD/t", "share %"], [[k, v, 100 * v / ref["cost"] if ref.get("cost") else None]
+                                                   for k, v in parts.items()]) + [""]
+        if ref.get("operating"):
+            L += ["Operating point: " + ", ".join(f"{k} = {_fmt(v, 3)}" for k, v in ref["operating"].items()), ""]
+    # analysis
+    an = _json(ws / "analysis.json") or {}
+    if an:
+        ch = an.get("cheapest") or {}
+        L += ["## Ranking (run_analysis)", "", f"{an.get('n_usable')} usable records from {an.get('papers')} papers costed; "
+              f"{an.get('below_reference')} below the reference. Cheapest: {ch.get('catalyst')} ({ch.get('paper')}) at "
+              f"{_fmt(ch.get('T_C'))} °C, {_fmt(ch.get('cost'))} USD/t.", ""]
+        rk = []
+        for metric, lv in (an.get("ranking") or {}).items():
+            for level, d in (lv or {}).items():
+                rk.append([metric, level, d.get("groups"), d.get("papers"), d.get("changed"), d.get("fraction"),
+                           d.get("ci95"), d.get("median_regret_changed")])
+        if rk:
+            L += ["Lab ranking vs plant ranking (changed = groups where the lab's best is not the plant's best):", ""]
+            L += _table(["lab metric", "level", "groups", "papers", "changed", "fraction", "95 % CI", "median regret"], rk) + [""]
+        if an.get("attribution_share"):
+            L += ["Attribution of cost differences (share): " + ", ".join(f"{k} {_fmt(v, 3)}" for k, v in
+                                                                          an["attribution_share"].items()), ""]
+        if an.get("cost_change_at_reference"):
+            L += ["Cost change at the reference (USD/t): " + ", ".join(f"{k}: {_fmt(v, 2)}" for k, v in
+                                                                       an["cost_change_at_reference"].items()), ""]
+    to = _json(ws / "three_optima.json")
+    if to:
+        keys = [k for k in to if k != "input_fingerprint"][:12]
+        L += ["## Three optima (run_three_optima)", "", "Fields in three_optima.json: " + ", ".join(keys), ""]
+    sens = _json(ws / "sensitivity.json") or {}
+    if sens.get("parameters"):
+        L += ["## Sensitivity (run_sensitivity)", ""]
+        prs = sorted(sens["parameters"], key=lambda p: -abs(p.get("cost_swing_pct") or 0))[:15]
+        L += _table(["parameter", "low", "high", "cost swing %", "cheapest changes"],
+                    [[p.get("parameter"), (p.get("low") or {}).get("value"), (p.get("high") or {}).get("value"),
+                      p.get("cost_swing_pct"), p.get("cheapest_changes")] for p in prs]) + [""]
+        if sens.get("conclusion_robust"):
+            L += ["Robustness: " + json.dumps(sens["conclusion_robust"]), ""]
+    # uncertainties, warnings
+    debt = _json(ws / "evidence_debt.json") or {}
+    kept = [x for x in debt.get("items", []) if x.get("status") == "kept_as_uncertainty"]
+    if kept:
+        L += ["## Uncertainties kept", ""] + [f"- {x['item']}: {x.get('note', '')}" for x in kept] + [""]
+    warns = []
+    for name in ("model_check.json", "interface_check.json", "module_coverage.json"):
+        for w in (_json(ws / name) or {}).get("warnings", []) or []:
+            if w not in warns:
+                warns.append(w)
+    if warns:
+        L += ["## Check warnings", ""] + [f"- WARNING: {w}" for w in warns] + [""]
+    # critique
+    crit = _json(ws / "critique.json") or {}
+    issues = [i for r in crit.get("rounds", []) for i in r.get("issues", [])]
+    if issues:
+        L += ["## Independent review and answers", ""]
+        for i in issues:
+            resp = i.get("response") or {}
+            L.append(f"- [{i.get('severity')}] {i.get('id')}: {str(i.get('issue', ''))[:400]}")
+            L.append(f"  - answer: {resp.get('action')}: {str(resp.get('note', ''))[:600]}" if resp else "  - answer: none")
+        L.append("")
+    field("interpretation")
+    stop = getattr(h, "stop_reason", None)
+    if closing and stop:
+        L += ["## Run end", "", f"Stop: {stop}", ""]
+    (ws / "report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
+
+
+# ------------------------------------------------------------------ close-out
+def _deterministic_tools(h):
+    log = []
+    steps = [("run_analysis", h.b_run_analysis), ("run_sensitivity", h.b_run_sensitivity)]
+    if getattr(h, "atomic", False) and hasattr(h, "b_run_three_optima"):
+        steps.append(("run_three_optima", h.b_run_three_optima))
+    for name, fn in steps:
+        try:
+            out = fn()
+            log.append(f"{name}: ok" if not str(out).startswith("refused") else f"{name}: {str(out)[:160]}")
+        except Exception as e:  # noqa: BLE001
+            log.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
+    return log
+
+
+def start_closeout(h, reason):
+    """At a feedback stop: deterministic tools, report.md, and a close-out when review or report fields are open.
+    Returns a log dict; h.closeout is set when the agent gets the close-out."""
+    log = _deterministic_tools(h)
+    render(h)
+    review, empty = open_review(h.ws), empty_fields(h.ws)
+    if not review and not empty:
+        render(h, closing=True)
+        a18_state.update(h, "feedback stop")
+        return dict(closeout=False, tools=log)
+    h.closeout = dict(reason=reason, usd0=h.usd_now(), turn0=getattr(h, "_turn", 0))
+    a18_state.update(h, "close-out")
+    nl = chr(10)
+    h.closeout_brief = (
+        f"Close-out (A19): the feedback stage stopped ({reason}). The harness ran {', '.join(log)} and rendered "
+        f"report.md. You have at most {CLOSEOUT_USD:.0f} USD and {CLOSEOUT_TURNS} turns, then the run ends as it stands."
+        + nl + "1 Answer every unanswered major critique issue with respond_critique(s): when the issue is a real error in "
+        "the model, fix it (replace_function, then check_model, then run_analysis and run_sensitivity"
+        + (", run_three_optima" if getattr(h, "atomic", False) else "") + ") and answer 'fixed'; otherwise answer "
+        "'rejected' with the reason." + nl + "2 Fill the empty report fields with fill_report, using the numbers in "
+        "report.md." + nl + "3 Call finish." + nl
+        + f"Unanswered major issues: {review}" + nl + f"Empty report fields: {empty}" + nl + nl + "run_state.json:" + nl
+        + json.dumps(a18_state.public_state(h.ws), ensure_ascii=False, default=str) + nl + nl
+        + "critique.json (unanswered major issues):" + nl
+        + json.dumps([i for r in (_json(h.ws / "critique.json") or {}).get("rounds", []) for i in r.get("issues", [])
+                      if i.get("id") in review], ensure_ascii=False)[:8000]
+        + nl + "Read report.md (read_file) for the numbers.")
+    return dict(closeout=True, tools=log, open_review=review, empty_fields=empty)
+
+
+def closeout_over(h):
+    c = getattr(h, "closeout", None)
+    if not c:
+        return None
+    spent = h.usd_now() - c["usd0"]
+    if spent > CLOSEOUT_USD:
+        return f"close-out spend {spent:.2f} USD above {CLOSEOUT_USD:.0f} USD"
+    if getattr(h, "_turn", 0) - c["turn0"] >= CLOSEOUT_TURNS:
+        return f"close-out reached {CLOSEOUT_TURNS} turns"
+    return None
+
+
+def final_close(h):
+    """End of the run after a close-out or a finish: tools rerun when inputs changed since they ran, report rendered."""
+    log = []
+    an = _json(h.ws / "analysis.json") or {}
+    sens = _json(h.ws / "sensitivity.json") or {}
+    if sens.get("input_fingerprint") != h._fingerprint() or not an:
+        log = _deterministic_tools(h)
+    render(h, closing=True)
+    a18_state.update(h, "close-out end")
+    c = getattr(h, "closeout", None) or {}
+    return dict(tools=log, closeout_usd=round(h.usd_now() - c["usd0"], 3) if c else 0.0,
+                open_review=open_review(h.ws), empty_fields=empty_fields(h.ws))

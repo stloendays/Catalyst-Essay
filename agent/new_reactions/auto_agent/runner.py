@@ -115,9 +115,10 @@ import strategies as sg  # noqa: E402
 from lean_mode import LEAN_TOOLS, METHOD_LEAN, LeanMixin  # noqa: E402
 from build_mode import usd_of  # noqa: E402
 from build_mode import (AGENT_ROOT, BUILD_TOOLS, METHOD_BUILD, METHOD_BUILD_V33, METHOD_BUILD_V331, STAGES, BuildMixin, ATOMIC_TOOLS,  # noqa: E402
-                        ATOMIC_PROMPT, stage_handoff, lean_tools, feedback_on, a18_on)
+                        ATOMIC_PROMPT, stage_handoff, lean_tools, feedback_on, a18_on, a19_on)
 import feedback  # noqa: E402
 import a18_state  # noqa: E402
+import a19  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 
 
@@ -479,7 +480,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
     def t_run_python(self, name, code, timeout_s):
         p = self.path(f"scripts/{re.sub(r'[^A-Za-z0-9_]+', '_', name)}.py")
         p.write_text(code, encoding="utf-8")
-        rc, so, se = run_tree(["bash", PY.replace("\\", "/"), str(p)], str(self.ws), min(max(timeout_s, 10), 900))
+        # the interpreter itself, not 'bash <cfpy shim>': in a detached or scheduled launch 'bash' resolved to the WSL
+        # entry in WindowsApps, which has no distribution installed, and every script failed (nh3dec_a18_r1: 6 of 6)
+        rc, so, se = run_tree([sys.executable, str(p)], str(self.ws), min(max(timeout_s, 10), 900),
+                              env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))
         if rc is None:
             return "[timeout]"
         return (so or "") + ("\n[stderr]\n" + se[-3000:] if se else "") + f"\n[exit {rc}]" + self._model_import_check()
@@ -516,7 +520,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 tools = tools + A17_TOOLS
                 instructions += a17_tools.PROMPT
             if a18_on(self):                       # A18: state file and feedback stop
-                instructions += a18_state.PROMPT
+                instructions += (a18_state.PROMPT.replace(", and write report.md early", "") if a19_on(self)
+                                 else a18_state.PROMPT)
+            if a19_on(self):                       # A19: review before convergence, report template, close-out
+                tools = tools + a19.A19_TOOLS
+                instructions += a19.PROMPT
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -540,6 +548,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         budget_stop = budget_warned = a18_stop = False
         for turn in range(self.max_turns):
             self._turn = turn + 1
+            if self.build and getattr(self, "closeout_brief", None):     # A19: close-out context
+                items = [items[0], {"role": "user", "content": self.closeout_brief}]
+                self.log({"turn": turn, "context_reset": "close-out"})
+                self.closeout_brief = None
+                self.reset_pending = None
             if self.build and getattr(self, "reset_pending", None):
                 items = [items[0], {"role": "user", "content": stage_handoff(self, self.reset_pending)}]
                 self.log({"turn": turn, "context_reset": self.reset_pending})
@@ -615,6 +628,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 t, w0 = time.time(), llm_route.waited_s()
                 allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
                            if self.build and lean_chem.enabled(self) else None)
+                if allowed is not None and getattr(self, "closeout", None):
+                    allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                 if allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")
@@ -673,8 +688,26 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 self.pending_brief = None
             self.write_ledger()
             if summary is not None:
+                if self.build and a19_on(self):
+                    self.log({"turn": turn, "a19_close": a19.final_close(self)})
                 break
-            if self.build and a18_on(self):
+            if self.build and a19_on(self) and getattr(self, "closeout", None):
+                over = a19.closeout_over(self)
+                if over:                           # A19: close-out limit reached; the run ends as it stands
+                    self.log({"turn": turn, "a19_closeout_end": over, "a19_close": a19.final_close(self)})
+                    a18_stop = True
+                    break
+            elif self.build and a19_on(self):
+                reason = a18_state.stop_reason(self, usd_of)
+                if reason:                         # A19: feedback stop, then a bounded close-out when review/report are open
+                    self.stop_reason = reason
+                    self.log({"turn": turn, "a18_stop": reason})
+                    started = a19.start_closeout(self, reason)
+                    self.log({"turn": turn, "a19_closeout": started})
+                    if not started["closeout"]:
+                        a18_stop = True
+                        break
+            elif self.build and a18_on(self):
                 reason = a18_state.stop_reason(self, usd_of)
                 if reason:                         # A18: feedback stop, then the deterministic tools, no model call
                     self.stop_reason = reason
@@ -779,12 +812,12 @@ def finish_errors(h):
         return [f"tool outputs unreadable ({type(e).__name__}: {str(e)[:200]}); rerun the tools that write them"]
 
 
-def run_tree(cmd, cwd, timeout):
+def run_tree(cmd, cwd, timeout, env=None):
     """subprocess.run with a timeout that ends the whole process tree. On Windows, killing only the direct child (bash)
     leaves the interpreter it started alive and holding the output pipe, so the call never returns (nh3dec_b6 turn 261,
     2026-11-13: 42 min past a 900 s limit). Returns (returncode, stdout, stderr); returncode None on timeout."""
     p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                         errors="replace")
+                         errors="replace", env=env)
     try:
         so, se = p.communicate(timeout=timeout)
         return p.returncode, so, se

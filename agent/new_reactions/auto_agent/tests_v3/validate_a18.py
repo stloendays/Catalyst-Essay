@@ -222,7 +222,7 @@ def t6_ledger(tmp):
     runner.Run.write_ledger(L(), "finished")
     assert "stop_reason" not in json.loads((L.ws / "ledger.json").read_text(encoding="utf-8"))
     assert runner.MAX_USD_PER_BUILD == 80.0 and s18.FEEDBACK_USD_LIMIT == 15.0 and s18.UNCHANGED_ITERATIONS == 3
-    assert bm.FEEDBACK_AMENDMENT == "A18" and bm.a18_on(Stub(tmp / "s6b")) and not bm.a18_on(Stub(tmp / "s6c", "A17"))
+    assert bm.FEEDBACK_AMENDMENT >= "A18" and bm.a18_on(Stub(tmp / "s6b")) and not bm.a18_on(Stub(tmp / "s6c", "A17"))
 
 
 def t7_generic(tmp):

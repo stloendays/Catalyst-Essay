@@ -157,6 +157,9 @@ def normalise(ws, cfg):
                 X = Y / S
             if S is None and Y is not None and X:
                 S = Y / X
+            s_src = "printed" if S is not None else None
+            if S is None and cfg["stoich"].get("S_default") is not None:
+                S, s_src = cfg["stoich"]["S_default"], "stoichiometry"   # A19: declared single product set
             y = nz.frac(x["key_reactant_fraction"]) if nz.num(x["key_reactant_fraction"]) else nz.feed_fraction(x["feed_composition"], key)
             ff = nz.feed_flows(x["feed_composition"])
             if not y and ff.get(key) and len(ff) > 1:
@@ -200,7 +203,8 @@ def normalise(ws, cfg):
             rows.append(dict(paper=f.stem, idx=i, catalyst=x["catalyst_name"], elements=json.dumps([[e[0], e[1]] for e in els]),
                              T_K=T, P_bar=P, y_key=y, y_h2=y_co, X=X, S=S, r=r, r_src=r_src, t_cycle_h=tcyc, kd_h=kd,
                              X0=X0, Xf=Xf, stab_h=td, source=x["data_source_type"], location=x["location"], page=x.get("page"),
-                             sv=f"{nz.num(x['space_velocity'])} {x['space_velocity'].get('unit') or ''}".strip(), usable=ok))
+                             sv=f"{nz.num(x['space_velocity'])} {x['space_velocity'].get('unit') or ''}".strip(), usable=ok,
+                             **({"S_src": s_src} if cfg["stoich"].get("S_default") is not None else {})))
     with open(Path(ws) / "records.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, list(rows[0]))
         w.writeheader()

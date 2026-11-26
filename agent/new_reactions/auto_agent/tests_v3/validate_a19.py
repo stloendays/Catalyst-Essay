@@ -1,0 +1,257 @@
+"""Offline checks for amendment A19 (no API or LLM call).
+
+1 run_python runs the interpreter itself: works with a PATH whose only 'bash' is the WSL entry; UTF-8 output kept
+2 run_python path guard: 'https://' is not a drive letter; 'C:/', '..' and chdir are still refused
+3 feedback stop (a) waits for the review under A19 (unanswered major critique); A18 workspaces stop as before
+4 declare_selectivity: short reason refused; declared S = 1 only for records without a printed selectivity/yield,
+  marked 'stoichiometry'; no declaration or an A18 workspace: card and records unchanged
+5 report template: rendered from the files (records, parameters, reference, ranking, sensitivity, uncertainties,
+  warnings, critique); fill_report fields with limits; write_file on report.md refused for A19 only; empty fields are
+  finish errors
+6 close-out: started only with open review or empty fields; brief names the open items; ends at 3 USD or 12 turns;
+  final close reruns the tools when inputs changed and marks unfilled fields
+7 wiring and generic text: runner offers A19 tools/prompt, close-out tools in any stage; no reaction or catalyst names
+"""
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+A = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(A))
+sys.path.insert(0, str(A.parent))
+sys.path.insert(0, str(A.parents[1] / "extraction"))
+import a18_state as s18  # noqa: E402
+import a19  # noqa: E402
+import build_mode as bm  # noqa: E402
+import chain  # noqa: E402
+import lean_chem  # noqa: E402
+import runner  # noqa: E402
+
+RECORD = {"entry_label": "cat at 400 C", "catalyst_name": "20NiO-Al2O3",
+          "components": [{"component": "NiO", "role": "active_oxide", "loading_wt_pct": 20},
+                         {"component": "Al2O3", "role": "support", "loading_wt_pct": None}],
+          "temperature": {"value": 400, "unit": "°C", "qualifier": "="}, "pressure": {"value": 1, "unit": "atm", "qualifier": "="},
+          "feed_composition": "pure A", "key_reactant_fraction": {"value": 1.0, "unit": None, "qualifier": "="},
+          "cofeed_ratio": {"value": None, "unit": None, "qualifier": "missing"},
+          "space_velocity": {"value": 15000, "unit": "mL h^-1 g_cat^-1", "qualifier": "="}, "space_velocity_basis": "per_mass_catalyst",
+          "catalyst_mass": {"value": 200, "unit": "mg", "qualifier": "="}, "total_flow": {"value": None, "unit": None, "qualifier": "missing"},
+          "time_on_stream": {"value": None, "unit": None, "qualifier": "missing"},
+          "key_conversion": {"value": 60, "unit": "%", "qualifier": "="},
+          "product_selectivity": {"value": None, "unit": None, "qualifier": "missing"},
+          "product_yield": {"value": None, "unit": None, "qualifier": "missing"},
+          "product_rate": {"value": None, "unit": None, "qualifier": "missing"}, "product_rate_basis": "unknown",
+          "stability_initial_conversion": {"value": None, "unit": None, "qualifier": "missing"},
+          "stability_final_conversion": {"value": None, "unit": None, "qualifier": "missing"},
+          "stability_duration": {"value": None, "unit": None, "qualifier": "missing"},
+          "data_source_type": "text", "location": "Table 1", "page": 3}
+
+
+class Stub(bm.BuildMixin):
+    def __init__(self, ws, amendment="A19", atomic=False):
+        ws.mkdir(parents=True, exist_ok=True)
+        self.ws, self.tok = ws, {"agent_in": 0, "agent_out": 0, "extract_in": 0, "extract_out": 0}
+        self.stage, self.stage_t0, self.stage_rows, self.stage_tok0 = "feedback", time.time(), [], dict(self.tok)
+        self.build_version, self.amendment, self.stage_notes, self.trace = "V3.6-hybrid-workflow", amendment, [], []
+        self.atomic, self.flowsheet_ok_time, self.calls, self.usd, self._turn = atomic, "now", [], 0.0, 10
+        self.reaction = "C2H6 -> C2H4 + H2"
+        self.feedback_entered = True
+
+    def log(self, rec):
+        self.trace.append(rec)
+
+    def usd_now(self):
+        return self.usd
+
+    def build_finish_errors(self):
+        return []
+
+    def t_write_file(self, path, content):
+        return "delegated write"
+
+    def t_run_python(self, name, code, timeout_s):
+        return "ran"
+
+    def b_run_analysis(self):
+        self.calls.append("run_analysis")
+        (self.ws / "analysis.json").write_text(json.dumps(dict(
+            n_usable=3, papers=2, below_reference=1, cheapest=dict(paper="p1", catalyst="cat1", T_C=400, cost=90.0),
+            ranking={"conversion": {"point_level": dict(groups=2, papers=2, changed=1, fraction=0.5, ci95=[0, 1],
+                                                        median_regret_changed=0.02)}},
+            attribution_share={"activity": 0.7, "metal": 0.3}, cost_change_at_reference={"activity x2": -1.5})), encoding="utf-8")
+        return "{}"
+
+    def b_run_sensitivity(self):
+        self.calls.append("run_sensitivity")
+        (self.ws / "sensitivity.json").write_text(json.dumps(dict(
+            input_fingerprint=self._fingerprint(), conclusion_robust={"cheapest_unchanged": 4, "n": 4},
+            parameters=[dict(parameter="price.feed", low={"value": 1}, high={"value": 2}, cost_swing_pct=40.0,
+                             cheapest_changes=0)])), encoding="utf-8")
+        return "{}"
+
+    def b_run_three_optima(self):
+        self.calls.append("run_three_optima")
+        (self.ws / "three_optima.json").write_text(json.dumps({"atomic": 1, "input_fingerprint": "x"}), encoding="utf-8")
+        return "{}"
+
+
+def files(h, answered=False):
+    ws = h.ws
+    (ws / "model.py").write_text("PARAMS = {'price.feed': 1.0}\n\ndef plant_cost(rec):\n    return {}\n", encoding="utf-8")
+    (ws / "sources.csv").write_text("parameter,value,unit,type,source,location,low,high,note\nprice.feed,1,USD/kg,published,"
+                                    "https://example.org/a,p.1,0.8,1.2,\n", encoding="utf-8")
+    (ws / "records.csv").write_text("paper,idx,usable,S_src\np1,0,True,stoichiometry\np2,0,False,\n", encoding="utf-8")
+    (ws / "model_check.json").write_text(json.dumps(dict(
+        passed=True, failures={}, warnings=["w-model"], input_fingerprint=h._fingerprint(),
+        reference=dict(name="ref plant", cost=100.0, parts={"feed": 80.0, "energy": 20.0}, operating={"T_K": 700.0}))),
+        encoding="utf-8")
+    (ws / "interface_check.json").write_text(json.dumps(dict(passed=True, warnings=["w-interface"])), encoding="utf-8")
+    (ws / "evidence_debt.json").write_text(json.dumps(dict(items=[dict(item="debt-1", status="kept_as_uncertainty",
+                                                                       note="kept because no plant data")])), encoding="utf-8")
+    issue = dict(id="r1:balance", severity="major", issue="outlet product does not close the balance")
+    if answered:
+        issue["response"] = dict(action="fixed", note="balance closed")
+    (ws / "critique.json").write_text(json.dumps(dict(rounds=[dict(completed=True, issues=[
+        issue, dict(id="r1:minor", severity="minor", issue="wording")])])), encoding="utf-8")
+
+
+def t1_run_python(tmp):
+    ws = tmp / "rp"
+    (ws / "scripts").mkdir(parents=True)
+    me = SimpleNamespace(ws=ws, path=lambda rel: ws / rel, _model_import_check=lambda: "")
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = r"C:\Windows\System32"         # the only 'bash' here is the WSL entry
+    try:
+        out = runner.Run.t_run_python(me, "probe", "import sys\nprint('ok-\u00e9', sys.version_info[0])", 30)
+    finally:
+        os.environ["PATH"] = old
+    assert "ok-\u00e9 3" in out and "[exit 0]" in out, out
+    src = (A / "runner.py").read_text(encoding="utf-8")
+    assert '["bash", PY' not in src and "[sys.executable, str(p)]" in src
+
+
+def t2_guard(tmp):
+    h = Stub(tmp / "g")
+    h.flowsheet_ok_time = "now"
+    assert h.b_run_python("a", "row = 'x,https://www.example.org/a.pdf'\nprint(row)", 10) == "ran"
+    for bad in ("open('C:/x')", "open(r'D:\\x')", "open('../x')", "import os; os.chdir('x')"):
+        assert h.b_run_python("a", bad, 10).startswith("rejected"), bad
+
+
+def t3_stop(tmp):
+    for amend, expect_stop in (("A19", False), ("A18", True)):
+        h = Stub(tmp / f"st{amend}", amend)
+        files(h)
+        h._a18_unchanged = 3
+        h.checks_ok = True
+        r = s18.stop_reason(h, lambda tok: 0.0)
+        assert bool(r and r.startswith("feedback converged")) == expect_stop, (amend, r)
+    h = Stub(tmp / "st2")
+    files(h, answered=True)
+    h._a18_unchanged = 3
+    assert s18.stop_reason(h, lambda tok: 0.0).startswith("feedback converged")
+
+
+def t4_selectivity(tmp):
+    h = Stub(tmp / "sel")
+    (h.ws / "extracted").mkdir()
+    printed = copy.deepcopy(RECORD)
+    printed["product_selectivity"] = {"value": 90, "unit": "%", "qualifier": "="}
+    (h.ws / "extracted" / "p1.json").write_text(json.dumps({"records": [RECORD, printed]}), encoding="utf-8")
+    cfg = h._card_cfg("C2H6", "H2", "none")
+    assert "S_default" not in cfg["stoich"]
+    rows, _ = chain.normalise(h.ws, cfg)
+    assert not rows[0]["usable"] and rows[1]["usable"] and "S_src" not in rows[0]
+    assert h.b_declare_selectivity("only one").startswith("refused")
+    out = json.loads(h.b_declare_selectivity("Under the screened conditions the feed can only form the products of the "
+                                             "single stoichiometric reaction."))
+    assert out["S_default"] == 1.0 and (h.ws / a19.SELECTIVITY_FILE).exists()
+    cfg = h._card_cfg("C2H6", "H2", "none")
+    rows, _ = chain.normalise(h.ws, cfg)
+    assert rows[0]["usable"] and rows[0]["S"] == 1.0 and rows[0]["S_src"] == "stoichiometry"
+    assert rows[1]["S"] == 0.9 and rows[1]["S_src"] == "printed"
+    old = Stub(tmp / "sel18", "A18")
+    (old.ws / a19.SELECTIVITY_FILE).write_text((h.ws / a19.SELECTIVITY_FILE).read_text(), encoding="utf-8")
+    assert "S_default" not in old._card_cfg("C2H6", "H2", "none")["stoich"]
+
+
+def t5_report(tmp):
+    h = Stub(tmp / "rep")
+    files(h, answered=True)
+    h.b_run_analysis()
+    h.b_run_sensitivity()
+    a19.render(h)
+    text = (h.ws / "report.md").read_text(encoding="utf-8")
+    for s in ("## Answer", "to be filled with fill_report answer", "| p1 | 1 | 1 | 1 |", "price.feed", "ref plant",
+              "| feed | 80.0 | 80.0 |", "cat1", "| conversion | point_level | 2 | 2 | 1 |", "activity 0.7,",
+              "| price.feed | 1 | 2 | 40.0 | 0 |", "debt-1", "WARNING: w-model", "WARNING: w-interface",
+              "r1:balance", "answer: fixed: balance closed"):
+        assert s in text, s
+    assert a19.empty_fields(h.ws) == list(a19.FIELDS)
+    assert h.b_fill_report("summary", "x").startswith("refused")
+    assert h.b_fill_report("answer", "y" * 1501).startswith("refused")
+    out = json.loads(h.b_fill_report("answer", "The plant cost is set by the feed price."))
+    assert out["still_empty"] == ["papers_excluded", "model_choices", "interpretation"]
+    assert "The plant cost is set by the feed price." in (h.ws / "report.md").read_text(encoding="utf-8")
+    assert h.b_write_file("report.md", "x").startswith("refused")
+    assert Stub(tmp / "rep18", "A18").b_write_file("report.md", "x") == "delegated write"
+    src = (A / "build_mode.py").read_text(encoding="utf-8")
+    assert 'errors += ["report field empty (fill_report): " + k for k in a19.empty_fields(self.ws)]' in src
+    assert "a19.render(self)                   # A19" in src
+
+
+def t6_closeout(tmp):
+    h = Stub(tmp / "co", atomic=True)
+    files(h)
+    h.usd = 40.0
+    log = a19.start_closeout(h, "feedback converged: test")
+    assert log["closeout"] and log["open_review"] == ["r1:balance"] and len(log["empty_fields"]) == 4
+    assert h.calls == ["run_analysis", "run_sensitivity", "run_three_optima"]
+    assert "r1:balance" in h.closeout_brief and "fill_report" in h.closeout_brief and "3 USD" in h.closeout_brief
+    assert "r1:minor" not in h.closeout_brief.split("critique.json (unanswered major issues):")[1]
+    assert a19.closeout_over(h) is None
+    h.usd = 43.2
+    assert a19.closeout_over(h).startswith("close-out spend 3.20 USD")
+    h.usd, h._turn = 41.0, 22
+    assert a19.closeout_over(h).startswith("close-out reached 12 turns")
+    h.calls = []
+    (h.ws / "model.py").write_text("PARAMS = {'price.feed': 2.0}\n", encoding="utf-8")   # inputs changed in the close-out
+    fin = a19.final_close(h)
+    assert h.calls[:2] == ["run_analysis", "run_sensitivity"] and fin["open_review"] == ["r1:balance"]
+    text = (h.ws / "report.md").read_text(encoding="utf-8")
+    assert "not written: the run ended before this field was filled" in text
+    done = Stub(tmp / "co2")
+    files(done, answered=True)
+    for k in a19.FIELDS:
+        done.b_fill_report(k, "text for " + k)
+    assert a19.start_closeout(done, "feedback converged: test") == dict(closeout=False, tools=[
+        "run_analysis: ok", "run_sensitivity: ok"]) and not getattr(done, "closeout", None)
+
+
+def t7_wiring():
+    src = (A / "runner.py").read_text(encoding="utf-8")
+    for s in ("tools = tools + a19.A19_TOOLS", "instructions += a19.PROMPT", "a19.CLOSEOUT_TOOLS",
+              'self.closeout_brief}]', "a19.start_closeout(self, reason)", "a19.closeout_over(self)", "a19.final_close(self)"):
+        assert s in src, s
+    assert all({"fill_report", "declare_selectivity"} <= lean_chem.stage_allowed(s, hybrid=True) for s in bm.STAGES)
+    assert bm.FEEDBACK_AMENDMENT == "A19" and bm.a19_on(Stub(Path(tempfile.mkdtemp()) / "w"))
+    text = (a19.PROMPT + json.dumps(a19.A19_TOOLS) + json.dumps(a19.FIELDS)).lower()
+    for word in ("ammonia", "nh3", "methan", "propane", "propylene", "co2", "ruthenium", " ru ", "nickel", " ni ",
+                 "platinum", "methanol", "haber", "oleflex"):
+        assert word not in text, word
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="a19-") as d:
+        tmp = Path(d)
+        for i, t in enumerate((t1_run_python, t2_guard, t3_stop, t4_selectivity, t5_report, t6_closeout), 1):
+            t(tmp)
+            print(f"{i} {t.__name__}: ok")
+        t7_wiring()
+        print("7 t7_wiring: ok")
+    print("A19 validation: 7/7 PASS")

@@ -73,10 +73,11 @@ import workflow
 import feedback
 import a17_tools
 import a18_state
+import a19
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A18"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file are on from these values
-A16, A17, A18 = "A16", "A17", "A18"
+FEEDBACK_AMENDMENT = "A19"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template are on from these values
+A16, A17, A18, A19 = "A16", "A17", "A18", "A19"
 
 
 def feedback_on(h):
@@ -92,6 +93,11 @@ def a17_on(h):
 def a18_on(h):
     """A18 state file, feedback-stage context resets and feedback stop for builds stamped A18+."""
     return registry.enabled(h) and getattr(h, "amendment", "") >= A18
+
+
+def a19_on(h):
+    """A19 review before convergence, close-out, report template and declared selectivity for builds stamped A19+."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A19
 
 
 def modeling_brief(h):
@@ -502,6 +508,8 @@ class BuildMixin:
         return out + (check() if check else "")
 
     def b_write_file(self, path, content):
+        if a19_on(self) and Path(path).name.lower() == "report.md":
+            return "refused: report.md is rendered by the harness from the workspace files (A19); fill its text fields with fill_report"
         if Path(path).name.lower() == "model.py" and not getattr(self, "flowsheet_ok_time", None):
             return "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet"
         return self.t_write_file(path, content)
@@ -509,7 +517,7 @@ class BuildMixin:
     def b_run_python(self, name, code, timeout_s):
         if "model.py" in code.lower() and not getattr(self, "flowsheet_ok_time", None):
             return "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet"
-        if re.search(r"[A-Za-z]:[\\/]", code) or ".." in re.sub(r"\.\.\.", "", code) or "os.chdir" in code:
+        if re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]", code) or ".." in re.sub(r"\.\.\.", "", code) or "os.chdir" in code:
             return "rejected: use relative paths inside the workspace only (no drive letters, no '..', no chdir)"
         return self.t_run_python(name, code, timeout_s)
 
@@ -582,8 +590,19 @@ class BuildMixin:
         species = {s: {"MW": self.formula_mw(s)} for s in names if s}
         nu = parse_equation(getattr(self, "reaction", ""))
         ratio = abs(nu[product] / nu[key]) if nu.get(product) and nu.get(key) else 1.0
-        return {"stoich": {"key": key, "product": product, "product_per_key": ratio}, "species": species,
+        stoich = {"key": key, "product": product, "product_per_key": ratio}
+        if a19_on(self) and a19.selectivity_default(self.ws) is not None:
+            stoich["S_default"] = a19.selectivity_default(self.ws)      # A19: declared by stoichiometry
+        return {"stoich": stoich, "species": species,
                 "lab_feed": {"default_y_key": None, "default_ratio": ({cofeed: None} if cofeed and cofeed != "none" else {})}}
+
+    def b_fill_report(self, field, text):
+        return a19.fill_report(self, field, text)
+
+    def b_declare_selectivity(self, reason):
+        out = a19.declare_selectivity(self, reason)
+        self.log({"declare_selectivity": (reason or "")[:300]})
+        return out
 
     def b_check_records(self, key, product, cofeed):
         self.card = (key, product, cofeed)
@@ -1049,6 +1068,8 @@ class BuildMixin:
     def build_finish_errors(self):
         if not self._is_v3():
             return []
+        if a19_on(self):
+            a19.render(self)                   # A19: report.md is the template rendered from the current files
         errors = []
         if registry.enabled(self):
             errors += workflow.finish_errors(self.ws, STAGES)
@@ -1084,6 +1105,8 @@ class BuildMixin:
                 errors.append("open debt: " + x["item"])
             elif x["status"] == "kept_as_uncertainty" and x["item"] not in report:
                 errors.append("report must list uncertainty: " + x["item"])
+        if a19_on(self):
+            errors += ["report field empty (fill_report): " + k for k in a19.empty_fields(self.ws)]
         critique = json.loads((self.ws / "critique.json").read_text(encoding="utf-8"))
         if not critique["rounds"]:
             errors.append("request_critique required")
