@@ -195,8 +195,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         return q
 
     # ------------------------------------------------------------ LLM
-    def respond(self, items, instructions, tools, effort="medium", schema=None):
-        kw = dict(model=self.model, instructions=instructions, input=items, store=False, stream=True,
+    def respond(self, items, instructions, tools, effort="medium", schema=None, model=None):
+        kw = dict(model=model or self.model, instructions=instructions, input=items, store=False, stream=True,
                   reasoning={"effort": effort})
         if tools:
             kw["tools"] = tools
@@ -576,6 +576,13 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 import a20
                 tools = tools + [a20.ESTIMATE_TOOL]
                 instructions += a20.PROMPT
+            from build_mode import a21_on
+            if a21_on(self):                       # A21: deterministic first
+                import a21
+                instructions += a21.PROMPT
+                if getattr(self, "atomic", False):
+                    import dft_db                  # A21: open DFT databases for the atomic layer
+                    tools = tools + [dft_db.TOOL]
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -733,6 +740,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                             key = TOOL_HINTS.get(c.name)
                             if key:
                                 out_s += chr(10) + "required format: " + json.dumps(feedback.CHECK_HINTS[key], ensure_ascii=False)
+                if self.build and getattr(self, "amendment", "") >= "A21":
+                    import a21                                    # A21: compact output, full text in tool_outputs/
+                    out_s = a21.compact(self, c.name, out_s, turn)
                 dt = time.time() - t - (llm_route.waited_s() - w0)       # A16: without quota waits
                 self.tool_time[c.name] = self.tool_time.get(c.name, 0) + dt
                 if len(out_s) > MAX_OUT:

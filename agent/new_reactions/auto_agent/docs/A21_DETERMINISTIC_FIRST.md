@@ -1,0 +1,56 @@
+# A21：程序优先、文献加权、知识缓存、紧凑输出、开放 DFT 数据库
+
+依据：用户 2026-11-26（「对于文献的来源，可以加入权重……这个事情你自己先做好，不需要 agent 再自己看」「只有发生有意义的事件，才重新调用 LLM」「Deterministic First」「三层处理机制 L0/L1/L2」「Scientific Knowledge Cache」「Output Compression」「原子层接 DFT 数据库，检索请求从 gpt-5.6-sol 换成审查用的 gpt-5.6-luna，不用注册任何东西」）。叠加在 A20 上，只在 `build_version.json` 标 `"amendment": "A21"` 及以后的新建模里生效；A20 及以前照原样回放。不改门控阈值、价格、留出名单、目标或评分；单次上限 80 USD。
+
+## 1 文献来源权重（程序计算，AI 不再自己判断）
+
+`a21.paper_weights`：每篇候选论文一个 [0.2, 1] 的权重。
+
+| 分项 | 权重 | 计算 |
+|---|---|---|
+| 期刊 | 0.45 | OpenAlex 期刊 2 年平均被引（`2yr_mean_citedness`），log 标度，20 及以上记满分；跨运行缓存在 `_paper_library/venue_stats.json` |
+| 被引 | 0.35 | 年均被引，log 标度，50 次/年及以上记满分 |
+| 年份 | 0.20 | 5 年内 1.0，10 年内 0.7，更早 0.4 |
+| 经典 | 下限 0.85 | 被引 ≥ 300，或发表 ≥ 8 年且年均被引 ≥ 25 |
+
+用途：筛选结果按权重排序（先下载、先抽取高权重论文）；check_records、审查方材料、report 里列出权重；run_analysis 增加 `paper_weights` 和 `weighted_catalysts`（同一催化剂在多篇论文中数值不一致时，取按论文权重的加权中位成本）；提示词要求数值冲突时用高权重论文或说明理由。
+
+## 2 程序优先，三层处理
+
+| 层 | 处理方式 | 任务 |
+|---|---|---|
+| L0 | 程序 | 单位（pint）、物料和元素守恒、格式、范围（A20 P1–P6）、价格表、物性库、模块接口、设计优化、DFT 数据库查询 |
+| L1 | 轻模型 gpt-5.6-luna | 文献筛选、审查清单、把 DFT 检索请求转成化学式 |
+| L2 | 主模型 gpt-5.6-sol | 机理判断、模型选择、冲突裁决、写代码 |
+
+只在有意义的事件时再调用 LLM：
+
+- check_model 在新输入上通过，且已进入分析或反馈阶段：同一次调用里接着跑 run_analysis、run_sensitivity、assess_assumptions（原子层再跑 check_atomic、run_three_optima），返回关键结果和下一步，不再为固定的后续步骤多花轮次；
+- 输入指纹只看内容：JSON 键顺序和空白、CSV/py 行尾和尾随空格变化不算改动，检查结果保持有效；输入没变时 check_model 直接返回上次结果。
+
+## 3 科学知识缓存
+
+`D:\agent_runs\_knowledge_cache\cache.json`，跨运行共享。键 = hash(物种 CAS, 性质, T, P, 方法, 数据库版本)。
+
+| 情况 | 处理 |
+|---|---|
+| 精确命中 | 直接返回，标 exact |
+| 插值 | 只对随温度变化的性质（Cp、Psat），两侧各 25 K 内已有点时插值（Psat 用 ln P 对 1/T），标 interpolated |
+| 外推 | 不静默命中：查数据库重新计算，标 computed |
+| 版本变化 | 旧条目作废重算，标 stale |
+
+经验公式估算按 (方法, 输入, correlations.py 版本) 精确缓存；DFT 查询按 (数据源, 化学式, 性质) 缓存。
+
+## 4 工具输出压缩
+
+run_analysis、run_sensitivity、assess_assumptions、check_atomic、run_three_optima、ocr_papers、run_python 的长输出默认返回紧凑结果（状态、关键数字、需要处理的条目、全文位置），全文存 `tool_outputs/`；出错或检查不通过时原样返回全文。敏感性只列最大的 8 项和会改变最便宜催化剂的参数；假设评估列出全部债务条目。下载、抽取、记录检查的逐条列表不压缩（AI 要逐条处理）。
+
+## 5 原子层开放 DFT 数据库（不需注册）
+
+`dft_db.query_dft`：体相生成能（eV/atom）和凸包以上能量，先查 Alexandria（PBE，OPTIMADE），再查 JARVIS-DFT（OptB88vdW，OPTIMADE），每个化学式取最稳定条目。AI 直接给化学式时不经过模型；用文字描述时由 gpt-5.6-luna 转成化学式（实测一次 162/151 token）。结果记入 estimates.json，sources.csv 引用行（type published，source 为条目网址加 `#database:dft/<数据源>/formation_energy_per_atom`）由来源检查核对数值。
+
+Catalysis-Hub（吸附能、反应能）的接口已迁到 `api-catalysis-hub.slac.stanford.edu`，现在要 API key（需注册），所以不接；设置环境变量 `CATHUB_API_KEY` 后可再接入。OQMD 接口 11-26 返回 502。
+
+## 验证
+
+validate_a21 7/7；V3.6 验收 19/19。开发运行：ch4、pdh 各一次 A21，和 A20 开发运行（ch4_a20_d1、pdh_a20_d1）比较总花费、反馈阶段 token、轮数、model_check 和审查问题。

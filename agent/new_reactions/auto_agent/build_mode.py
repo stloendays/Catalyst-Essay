@@ -76,11 +76,12 @@ import a18_state
 import a19
 import a19_tools
 import a20
+import a21
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A20"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review are on from these values
-A16, A17, A18, A19, A20 = "A16", "A17", "A18", "A19", "A20"
+FEEDBACK_AMENDMENT = "A21"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first are on from these values
+A16, A17, A18, A19, A20, A21 = "A16", "A17", "A18", "A19", "A20", "A21"
 
 
 def feedback_on(h):
@@ -106,6 +107,11 @@ def a19_on(h):
 def a20_on(h):
     """A20 fixed review (program checks, checklist reviewer, grading by cost impact) for builds stamped A20+."""
     return registry.enabled(h) and getattr(h, "amendment", "") >= A20
+
+
+def a21_on(h):
+    """A21 deterministic first: source weights, chained checks, knowledge cache, compact outputs (A21+)."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A21
 
 
 def modeling_brief(h):
@@ -502,10 +508,18 @@ class BuildMixin:
         (self.ws / "flowsheet.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
         if lean_chem.enabled(self):
             (self.ws / "model_skeleton.py").write_text(lean_chem.skeleton(flowsheet), encoding="utf-8")
-        self.flowsheet_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.flowsheet_sha256 = self._flow_hash(path)
         self.flowsheet_ok_time = datetime.now().isoformat()
         self.log({"flowsheet_submitted": self.flowsheet_sha256[:16], "time": self.flowsheet_ok_time})
         return json.dumps(dict(passed=True, failures=[], sha256=self.flowsheet_sha256[:16]))
+
+    def _flow_hash(self, path):
+        data = Path(path).read_bytes()
+        return hashlib.sha256(a21.canonical_bytes("flowsheet.json", data) if a21_on(self) else data).hexdigest()
+
+    def b_query_dft(self, request, formulas):
+        import dft_db                          # A21: open DFT databases, request turned into formulas by the light model
+        return json.dumps(dft_db.query(self, request, formulas), ensure_ascii=False, default=str)
 
     def b_lookup_api(self, name):
         return a17_tools.lookup_api(name)
@@ -642,9 +656,17 @@ class BuildMixin:
                 return "refused: inputs must be a JSON object text, e.g. '{\"T_K\": 500}'"
         if not isinstance(inputs, dict):
             return "refused: inputs must be a JSON object"
+        if a21_on(self):                       # A21: exact cache of correlation estimates
+            ver = hashlib.sha256((Path(correlations.__file__)).read_bytes()).hexdigest()[:12]
+            return json.dumps(a21.cached_estimate(self.ws, method, inputs, correlations.estimate, ver),
+                              ensure_ascii=False, default=str)
         return json.dumps(correlations.estimate(self.ws, method, inputs), ensure_ascii=False, default=str)
 
     def b_lookup_property(self, species, properties, T_K=None):
+        if a21_on(self):                       # A21: scientific knowledge cache
+            return json.dumps(a21.cached_lookup(self.ws, species, properties or list(correlations.PROPERTIES), T_K,
+                                                lambda s, p, t: correlations.lookup(self.ws, s, p, t)),
+                              ensure_ascii=False, default=str)
         return json.dumps(correlations.lookup(self.ws, species, properties, T_K), ensure_ascii=False, default=str)
 
     def b_check_records(self, key, product, cofeed):
@@ -662,6 +684,11 @@ class BuildMixin:
                         break
         out = [dict(paper=k, records=v["records"], usable=v["usable"], main_missing=max(v["miss"], key=v["miss"].get) if v["miss"] else "")
                for k, v in sorted(per.items())]
+        if a21_on(self):                       # A21: source weight of each paper
+            w = a21.weight_by_paper(self.ws)
+            for o in out:
+                o["weight"] = w.get(o["paper"])
+            out.sort(key=lambda o: -(o["weight"] or 0))
         return json.dumps(dict(papers=out, usable_records=sum(o["usable"] for o in out), gates=gates))
 
     # ---------------- model contract
@@ -696,12 +723,53 @@ class BuildMixin:
         return recs
 
     def b_check_model(self):
+        if not a21_on(self):
+            return self._check_model()
+        mc = self.ws / "model_check.json"
+        prev = json.loads(mc.read_text(encoding="utf-8")) if mc.exists() else {}
+        fp_now = self._fingerprint()
+        if prev.get("input_fingerprint") == fp_now and getattr(self, "_checked_fp", None) == fp_now:
+            return json.dumps(dict(unchanged=True, passed=prev.get("passed"), failures=prev.get("failures", {}),
+                                   note="inputs unchanged since the last check_model (formatting ignored); stored result"),
+                              default=str)
+        out = self._check_model()
+        self._checked_fp = fp_now
+        res = json.loads(out)
+        if res.get("passed") and not getattr(self, "closeout", None) and (
+                self.stage in ("analysis", "feedback") or (self.ws / "analysis.json").exists()):
+            res["chained"] = self._chain()   # A21: fixed follow-up steps without extra LLM turns
+            return json.dumps(slim_for_agent(res), default=str)
+        return out
+
+    def _chain(self):
+        log, key = [], {}
+        steps = [("run_analysis", self.b_run_analysis), ("run_sensitivity", self.b_run_sensitivity),
+                 ("assess_assumptions", self.b_assess_assumptions)]
+        if getattr(self, "atomic", False):
+            steps += [("check_atomic", self.b_check_atomic), ("run_three_optima", self.b_run_three_optima)]
+        for name, fn in steps:
+            try:
+                o = fn()
+                log.append(f"{name}: " + ("ok" if not str(o).startswith("refused") else str(o)[:160]))
+            except Exception as e:  # noqa: BLE001
+                log.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
+                break
+        an = json.loads((self.ws / "analysis.json").read_text(encoding="utf-8")) if (self.ws / "analysis.json").exists() else {}
+        debt = json.loads((self.ws / "evidence_debt.json").read_text(encoding="utf-8")) if (self.ws / "evidence_debt.json").exists() else {}
+        key = dict(reference_cost=(an.get("reference") or {}).get("cost"), cheapest=an.get("cheapest"),
+                   n_usable=an.get("n_usable"), open_debt=[x["item"] for x in debt.get("items", []) if x.get("status") == "open"])
+        nxt = ("resolve the open debt items (resolve_debt)" if key["open_debt"] else
+               "request_critique" if not (self.ws / "critique.json").exists() else
+               "answer open critique issues" if a19.open_review(self.ws) else "fill_report fields, then finish")
+        return dict(steps=log, key_results=key, next_action=nxt, full_outputs="analysis.json, sensitivity.json, evidence_debt.json")
+
+    def _check_model(self):
         checks, ref = {}, None
         fp = self.ws / "flowsheet.json"
         flow_fail = check_flowsheet(fp)
         if not getattr(self, "flowsheet_ok_time", None):
             flow_fail.insert(0, "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet")
-        elif fp.exists() and hashlib.sha256(fp.read_bytes()).hexdigest() != self.flowsheet_sha256:
+        elif fp.exists() and self._flow_hash(fp) != self.flowsheet_sha256:
             flow_fail.insert(0, "flowsheet changed: pass submit_flowsheet again")
         if flow_fail:
             res = dict(passed=False, failures={"flowsheet": flow_fail[:5]})
@@ -904,6 +972,10 @@ class BuildMixin:
                  cheapest=dict(paper=best.paper, catalyst=best.catalyst, T_C=round(best.T_K - 273.15), cost=float(best.cost)),
                  below_reference=int((df.cost < c_ref).sum()), ranking=rank,
                  attribution_share={k: round(v / tot, 3) for k, v in attr.items()}, cost_change_at_reference=el)
+        if a21_on(self):                       # A21: papers weighted by source when they disagree
+            w = a21.weight_by_paper(self.ws)
+            s["paper_weights"] = {p: w.get(p) for p in sorted(df.paper.unique())}
+            s["weighted_catalysts"] = a21.weighted_catalysts(df.to_dict("records"), w)[:15]
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
         return json.dumps(s, default=str)
 
@@ -936,15 +1008,17 @@ class BuildMixin:
 
     def _fingerprint(self):
         h = hashlib.sha256()
+        canon = a21_on(self)                   # A21: formatting-only changes keep the checks current
         for name in ("model.py", "basis.json", "sources.csv", "flowsheet.json", "atomic.py", "decisions.jsonl", "records.csv"):
             p = self.ws / name
             h.update(name.encode())
-            h.update(p.read_bytes() if p.exists() else b"missing")
+            data = p.read_bytes() if p.exists() else b"missing"
+            h.update(a21.canonical_bytes(name, data) if canon and p.exists() else data)
         if registry.enabled(self):
             for p in sorted((self.ws/'modules').glob('*')):
                 if p.is_file() and p.suffix in ('.py', '.json'):
                     h.update(p.name.encode())
-                    h.update(p.read_bytes())
+                    h.update(a21.canonical_bytes(p.name, p.read_bytes()) if canon else p.read_bytes())
         return h.hexdigest()
 
     def _parameters(self):

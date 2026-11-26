@@ -39,7 +39,7 @@ FIELDS = {
 }
 REPORT_FIELDS_FILE = "report_fields.json"
 NUMBERS_FILE = "report_numbers.json"
-CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "estimate_impact", "replace_function", "check_model", "check_atomic",
+CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "estimate_impact", "query_dft", "replace_function", "check_model", "check_atomic",
                   "run_analysis", "run_sensitivity", "run_three_optima", "fill_report", "read_file", "revise_workflow",
                   "resolve_debt", "resolve_debts", "assess_assumptions", "finish"}
 

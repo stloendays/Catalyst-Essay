@@ -288,7 +288,7 @@ def source_failures(ws, rows):
     bad = []
     for r in rows:
         src = str(r.get("source") or "").strip()
-        db = "database:chemicals/" in src
+        db = "database:chemicals/" in src or "database:dft/" in src      # A21: DFT databases
         if not (src.startswith("correlation:") or db):
             continue
         if db:

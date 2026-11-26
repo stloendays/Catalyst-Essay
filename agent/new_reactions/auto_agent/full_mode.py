@@ -119,10 +119,12 @@ class FullMixin:
         for i in range(0, len(todo), 40):
             batch = todo[i:i + 40]
             text = "\n\n".join(f"DOI: {r['doi']}\nTitle: {r['title']}\nAbstract: {r['abstract'] or '(none)'}" for r in batch)
+            import a21
             _, out_text, final = self.respond([{"role": "user", "content": text}],
                                               "Screen papers for a catalyst-performance database. " + criteria +
                                               " Without an abstract decide from the title with confidence 'low'. One item per DOI.",
-                                              None, effort="low", schema=schema)
+                                              None, effort="low", schema=schema,
+                                              model=a21.SCREEN_MODEL if a21.a21_on(self) else None)   # A21: L1 model
             self.tok["extract_in"] += final.usage.input_tokens
             self.tok["extract_out"] += final.usage.output_tokens
             for it in json.loads(out_text)["items"]:
@@ -137,6 +139,17 @@ class FullMixin:
             w.writerows(rows)
         inc = [r for r in rows if r["include"] == "True"]
         inc.sort(key=lambda r: (r["confidence"] != "high", -int(r["cites"] or 0)))
+        import a21
+        if a21.a21_on(self):                   # A21: source weights order the included papers
+            w = a21.paper_weights(self.ws, rows)
+            inc.sort(key=lambda r: (r["confidence"] == "low", -w.get(r["doi"].lower(), {}).get("weight", 0)))
+            return json.dumps(dict(screened_now=len(todo), included_total=len(inc), note="sorted by source weight "
+                                   "(paper_weights.json); download the high-weight papers first",
+                                   included=[dict(doi=r["doi"], title=r["title"][:100], year=r.get("year"), cites=r["cites"],
+                                                  weight=w.get(r["doi"].lower(), {}).get("weight"),
+                                                  classic=w.get(r["doi"].lower(), {}).get("classic"),
+                                                  conf=r["confidence"], has_pdf=r["has_pdf"]) for r in inc[:60]]),
+                              ensure_ascii=False)
         return json.dumps(dict(screened_now=len(todo), included_total=len(inc),
                                included=[dict(doi=r["doi"], title=r["title"][:100], cites=r["cites"], conf=r["confidence"],
                                               has_pdf=r["has_pdf"]) for r in inc[:60]]), ensure_ascii=False)
