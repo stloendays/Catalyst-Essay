@@ -104,6 +104,39 @@ def _pdf_text(p, pages=2):
         pdf.close()
 
 
+# The user's manual-download folder of nus-fetch (menu option 7 'assist' reads its manifest.csv rows with status
+# 'manual' and files each downloaded PDF there with status 'ok').
+USER_FETCH_DIR = Path(os.environ.get("USER_FETCH_DIR", r"D:\论文-AI4S\literature\pdf"))
+FETCH_FIELDS = ["time", "doi", "status", "route", "file", "pages", "doi_in_pdf", "title_overlap", "sha256",
+                "landing_url", "title", "note"]
+
+
+def _fetch_rows(d=None):
+    import csv
+    m = Path(d or USER_FETCH_DIR) / "manifest.csv"
+    if not m.exists():
+        return []
+    with open(m, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def _fetch_queue(doi, title, note, d=None):
+    """Add a 'manual' row to the user's nus-fetch manifest unless the DOI is already listed there."""
+    import csv
+    d = Path(d or USER_FETCH_DIR)
+    if any(r.get("doi", "").lower() == doi.lower() for r in _fetch_rows(d)):
+        return
+    d.mkdir(parents=True, exist_ok=True)
+    m = d / "manifest.csv"
+    new = not m.exists()
+    with _LOCK, open(m, "a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=FETCH_FIELDS, extrasaction="ignore")
+        if new:
+            w.writeheader()
+        w.writerow(dict(time=datetime.now().isoformat(timespec="seconds"), doi=doi, status="manual", title=title,
+                        note=note))
+
+
 def find_local(doi, title="", root=None):
     """A PDF of this DOI already on the machine: earlier run folders (<runs>/*/pdf/<slug>.pdf) or the user's inbox
     (<library>/inbox/*.pdf, matched by the DOI or the title words on the first two pages). The hit joins the library."""
@@ -113,6 +146,12 @@ def find_local(doi, title="", root=None):
         if _is_pdf(p):
             add_pdf(doi, p, "local run copy", p.parent.parent.name, root)
             return p
+    for r in reversed(_fetch_rows()):          # filed by nus-fetch (option 7) in the user's download folder
+        if r.get("doi", "").lower() == doi.lower() and r.get("status") == "ok" and r.get("file"):
+            p = USER_FETCH_DIR / r["file"]
+            if _is_pdf(p):
+                add_pdf(doi, p, "user download (nus-fetch)", "", root)
+                return p
     words = re.findall(r"[a-z]{5,}", (title or "").lower())[:6]
     for p in sorted((root / "inbox").glob("*.pdf")):
         if not _is_pdf(p):
@@ -147,6 +186,10 @@ def want(doi, title, run, publisher, root=None):
             w = csv.DictWriter(fh, fieldnames=["doi", "publisher", "title", "runs", "first_wanted", "link"])
             w.writeheader()
             w.writerows(rows)
+    try:                                       # the user downloads them with nus-fetch option 7
+        _fetch_queue(doi, title, f"AI4S 待手动下载（{publisher}，运行 {run}）")
+    except OSError:
+        pass
 
 
 def ocr_key(pdf, script, scale):

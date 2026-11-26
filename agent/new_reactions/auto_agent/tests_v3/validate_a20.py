@@ -247,9 +247,9 @@ class DL(runner.Run):
 def t6_downloads(tmp):
     import csv
     lib, runs = tmp / "lib", tmp / "runs"
-    old = pl.ROOT, pl.RUNS, runner.NUS_FETCH, runner.NUS_LOCK, pl._pdf_text
+    old = pl.ROOT, pl.RUNS, runner.NUS_FETCH, runner.NUS_LOCK, pl._pdf_text, pl.USER_FETCH_DIR
     (tmp / "noop.cmd").write_text("@echo off\r\nexit /b 0\r\n", encoding="ascii")
-    pl.ROOT, pl.RUNS = lib, runs
+    pl.ROOT, pl.RUNS, pl.USER_FETCH_DIR = lib, runs, tmp / "user_fetch"
     runner.NUS_FETCH, runner.NUS_LOCK = str(tmp / "noop.cmd"), tmp / "nus6.lock"
     try:
         ws = runs / "new_run"
@@ -261,6 +261,17 @@ def t6_downloads(tmp):
         assert h.oa_calls == ["10.1021/z1"], h.oa_calls          # only the other publisher went to open access
         rows = list(csv.DictReader(open(lib / "wanted.csv", encoding="utf-8-sig")))
         assert {r["doi"] for r in rows} == {"10.1016/j.x.2020.1", "10.3390/y1"} and rows[0]["runs"] == "new_run"
+        fq = list(csv.DictReader(open(tmp / "user_fetch" / "manifest.csv", encoding="utf-8-sig")))
+        assert [(r["doi"], r["status"]) for r in fq] == [("10.1016/j.x.2020.1", "manual"), ("10.3390/y1", "manual")], fq
+        json.loads(h.t_download_papers(["10.3390/y1"]))        # listed once only
+        assert len(list(csv.DictReader(open(tmp / "user_fetch" / "manifest.csv", encoding="utf-8-sig")))) == 2
+        # a PDF filed by nus-fetch option 7 (status ok in the user's manifest) is used
+        (tmp / "user_fetch" / "paper_y3.pdf").write_bytes(b"%PDF-1.4\n" + b"3" * 2000)
+        with open(tmp / "user_fetch" / "manifest.csv", "a", encoding="utf-8", newline="") as fh:
+            csv.writer(fh).writerow(["t", "10.3390/y3", "ok", "manual:x", "paper_y3.pdf"] + [""] * 7)
+        res = json.loads(h.t_download_papers(["10.3390/y3"]))
+        assert res[0]["route"] == "local copy", res
+        assert (ws / "pdf" / (pl.slug("10.3390/y3") + ".pdf")).read_bytes().startswith(b"%PDF-1.4\n3")
         # a copy from an earlier run is used and joins the library
         old_run = runs / "old_run" / "pdf"
         old_run.mkdir(parents=True)
@@ -283,7 +294,7 @@ def t6_downloads(tmp):
         json.loads(h19.t_download_papers(["10.3390/y2"]))
         assert h19.oa_calls == ["10.3390/y2"]
     finally:
-        pl.ROOT, pl.RUNS, runner.NUS_FETCH, runner.NUS_LOCK, pl._pdf_text = old
+        pl.ROOT, pl.RUNS, runner.NUS_FETCH, runner.NUS_LOCK, pl._pdf_text, pl.USER_FETCH_DIR = old
 
 
 def t7_nus_deadline(tmp):
