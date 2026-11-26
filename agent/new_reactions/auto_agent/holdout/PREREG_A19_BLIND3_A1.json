@@ -1,0 +1,9 @@
+{
+ "id": "A19-BLIND3-A1",
+ "written": "2026-11-26T20:35:00",
+ "amends": "PREREG_A19_BLIND3.json",
+ "change": "Interruption under the rule of PREREG_A17_BLIND3_A2.json (user, 2026-11-24). nh3dec_a19_r1 (launcher pid 13604, runner pid 23212, started 2026-11-26T19:13:43) was ended from outside: on 2026-11-26 the user stopped the A19 round to move the harness to A20 (fixed review: program checks, fixed critic checklist, grading by cost impact; plus download fixes); the main session wrote D:/agent_runs/_a19.stop ('user 2026-11-26: stop A19 round; harness moves to A20') and ran 'taskkill /T /F /PID 13604' at 20:30. Evidence: launcher log a19_blind3 '20:30:14 nh3dec_a19_r1 exit 1' followed by 'stop file present ... no new starts ... exit'; trace.jsonl ends at turn 15 (set_stage extraction) with no error; ledger left at status running (72.8 min, 9.29 USD list-equivalent, 16 agent calls, feedback not reached). Earlier in the run (20:02-20:25) the nus-fetch child of download_papers outlived the runner's 900 s timeout (on Windows the timeout ended only the cmd wrapper while nus-fetch kept the output pipes open); the main session ended that nus-fetch by PID at 20:25 and the runner continued with the TimeoutExpired error returned to the agent; that is recorded here and is not the cause of the end. The end was not caused by the agent's work, so it is an interruption, not a failure. Because the round itself is stopped by the user (stop file present), no repeat nh3dec_a19_r1b is started under A19. Run directories are kept unchanged; no frozen file is changed.",
+ "interrupted": [
+  "nh3dec_a19_r1"
+ ]
+}
