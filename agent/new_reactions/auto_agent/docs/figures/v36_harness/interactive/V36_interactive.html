@@ -59,6 +59,7 @@ svg.wires{position:absolute;inset:0;width:1240px;height:640px;overflow:visible}
 .lib .rows em{font-style:normal;color:var(--pr);font-weight:500}
 .lib.gov{left:760px;top:30px;width:450px;height:126px;border-color:var(--grey);color:var(--ink);padding:10px 16px}
 .lib.gov .rows{line-height:1.6}
+.lib.gov.mon{left:760px;top:456px;width:320px;height:164px;border-color:var(--hu);color:var(--hu)}
 .over .node .n,.over .node .chips,.over .lib .rows,.over .det{display:none}
 .det{position:absolute;font-size:13px;color:var(--grey)}
 .redlbl{position:absolute;font-size:14px;font-weight:700;color:var(--red)}
@@ -261,6 +262,18 @@ const N = [
    <tr><td>最贵的阶段</td><td>写报告：125 万输入，7.0 USD</td></tr></table>
    <p>t14 里 221 轮有 51 轮是 <code>plan_workflow</code>、<code>revise_workflow</code>、<code>finish</code> 因格式不对被退回的重试，其中 32 轮在写报告阶段；同一次运行换了 29 次阶段，每换一次工具列表就变一次。A15 针对这两点做了修改：写全字段说明，固定工具列表。</p>
    <p class="src">来源：D:\\agent_runs\\ch4_v36_t14\\ledger.json、stage_ledger.csv、trace.jsonl</p>`},
+ {id:"monitor",lane:"hu",t:"监控",mon:true,
+  one:"一轮盲测或开发运行要跑几个小时到几天。监控组件定时检查每次运行，按事先定好的规则处理常规情况，遇到规则外的异常交给 AI 接管，最后把全部结果汇总给人。",
+  tools:`<ul>
+   <li><b>定时检查</b>：每隔固定时间（可调）读每次运行的账本、阶段、费用、检查结果和日志，写成一张状态表，在监控总台显示。</li>
+   <li><b>按规则处理</b>：运行结束后自动做留出泄漏审查；同一反应的几次都结束后自动评估；全部结束后写汇总。它不改模型，不改冻结的文件，不重跑已有结果。</li>
+   <li><b>需要处理的情况</b>：每一条都来自以前真实出过的问题，并用当时的记录回放验证过，例如进程异常退出、长时间没有新记录、检查没通过、留出泄漏、AI 的脚本全部执行失败、冻结文件被改动。</li>
+   <li><b>AI 接管</b>：出现需要处理的情况时，启动一个 AI 会话按协议排查；同一组问题只接管一次，接管前先核对实时状态。</li>
+   <li><b>中断和失败分开</b>：因外部原因中断的运行（断电、重启、网络等）照实记录，在下一个编号补跑；由 AI 自己的工作造成的结束算失败，照实报告。</li>
+   <li><b>重启后自动恢复</b>：开机后自动恢复启动器和监控，接着跑没开始的运行。</li></ul>`,
+  what:`<p>建模本身由前面的流程完成，监控只管“跑的过程”：保证每次运行都被看着、每次结束都有记录，失败的也列出来。</p><p>机械的事由脚本按规则做，不需要模型；只有规则外的情况才交给 AI，最后由人看汇总。</p>`,
+  ex:`<p>A19 三反应盲测：氨分解、合成氨、甲醇各 3 次，一次一个，由监控逐次跟踪，结束后汇总全部 9 次（含失败）。</p>
+   <p>“AI 的脚本全部执行失败”这条检查来自 A18：nh3dec_a18_r1 中 9 次脚本调用全部失败。用这次运行的记录回放，新检查能抓到。</p>`},
  {id:"write",lane:"ai",x:250,y:540,t:"AI 写",n:"",chips:["modules/*.py"],
   one:"库里没有的计算，AI 可以自己写成实验模块。",
   tools:`<ul><li>写在运行目录 <code>modules/&lt;name&gt;.py</code>：<code>META</code> 声明输入、输出和每个量的单位，另写假设和适用范围；提供 <code>compute(**inputs)</code> 和自带的 <code>tests()</code>。</li>
@@ -304,6 +317,9 @@ N.forEach(d=>{
   if(d.gov){
     el=document.createElement('button'); el.className='lib gov';
     el.innerHTML=`<b>贯穿全程：省 token、控费用</b><div class="rows">固定缓存键 · 固定工具列表 · 旧输出按批遮蔽<br>阶段交接摘要 · 论文库 · 并行下载、后台 OCR<br>单次上限 <em>60 USD</em>；t14 缓存命中 <em>64%</em></div>`;
+  } else if(d.mon){
+    el=document.createElement('button'); el.className='lib gov mon';
+    el.innerHTML=`<b>监控：长时间运行有人看着</b><div class="rows">定时检查每次运行的进度、费用和检查结果<br>常规情况由脚本按规则处理，异常交给 AI 接管<br>中断照实记录并补跑，结果汇总给人</div>`;
   } else if(d.lib){
     el=document.createElement('button'); el.className='lib';
     el.innerHTML=`<b>模块库：事先写好、逐个测过</b><div class="rows"><em>42 个</em>，对照教科书或 NIST 算例测试<br>压缩机 · 泵 · 换热器 · 冷却 · 闪蒸分水<br>反应器 · 膜分离 · 变压吸附 · 精馏 · 设备投资<br>IDAES 复核</div>`;
