@@ -294,12 +294,14 @@ def source_failures(ws, rows):
         if db:
             src = src[src.index("database:"):]
         name = r.get("parameter")
-        eid = str(r.get("location") or "").split("#")[-1]
+        eid = str(r.get("location") or "").split("#")[-1].split(";")[0].strip()
         rec = log.get(eid)
         if not rec or rec["method"] != (src if db else src.split(":", 1)[1]):
             bad.append(f"{name}: {src} needs location {ESTIMATES_FILE}#<id> of a "
                        f"{'lookup_property' if db else 'estimate_constant'} result")
             continue
+        if str(r.get("type") or "").strip() == "design":
+            continue    # a design value computed from the logged lookup/estimate: only the reference is checked
         try:
             val = float(r.get("value"))
             lo, hi = (val, val) if db else (float(r.get("low")), float(r.get("high")))
@@ -309,7 +311,7 @@ def source_failures(ws, rows):
         if not any(_close(val, rec["value"] * 10 ** k) and (db or _close(lo, rec["low"] * 10 ** k) and _close(hi, rec["high"] * 10 ** k))
                    for k in range(-9, 10)):
             bad.append(f"{name}: value/low/high differ from estimate {eid} ({rec['value']:.6g} [{rec['low']:.6g}, "
-                       f"{rec['high']:.6g}] {rec['unit']})")
+                       f"{rec['high']:.6g}] {rec['unit']}); a value computed from it is type design")
     return bad
 
 

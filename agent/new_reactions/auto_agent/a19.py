@@ -5,7 +5,7 @@ stoichiometric selectivity. Generic: no reaction, catalyst or plant names.
   critique issue is unanswered: answering a critique changes no model line, and under A18 those turns counted as
   "unchanged" and ended runs with the review open (ch4_a18_d1b: 6 major issues unanswered).
 2 Close-out: when a feedback stop is reached and a major critique issue is unanswered or a report field is empty, the
-  harness runs run_analysis, run_sensitivity (and run_three_optima), renders report.md, resets the context to the run
+  harness runs check_model, run_analysis, run_sensitivity, assess_assumptions (and check_atomic, run_three_optima), renders report.md, resets the context to the run
   state and the open items, and gives the agent at most CLOSEOUT_USD and CLOSEOUT_TURNS to answer the review (fixing
   the model where an issue is a real error) and fill the report fields. Then the run ends as under A18.
 3 Report template: report.md is rendered by the harness from the workspace files (records per paper, parameter table,
@@ -407,7 +407,13 @@ def render(h, closing=False):
 def _deterministic_tools(h):
     log = []
     steps = [("run_analysis", h.b_run_analysis), ("run_sensitivity", h.b_run_sensitivity)]
+    if hasattr(h, "b_check_model"):
+        steps.insert(0, ("check_model", h.b_check_model))
+    if hasattr(h, "b_assess_assumptions"):
+        steps.append(("assess_assumptions", h.b_assess_assumptions))
     if getattr(h, "atomic", False) and hasattr(h, "b_run_three_optima"):
+        if hasattr(h, "b_check_atomic"):
+            steps.append(("check_atomic", h.b_check_atomic))
         steps.append(("run_three_optima", h.b_run_three_optima))
     for name, fn in steps:
         try:
@@ -418,13 +424,23 @@ def _deterministic_tools(h):
     return log
 
 
+def finish_blockers(h):
+    """finish errors other than the empty report fields (those are listed separately)."""
+    try:
+        errs = h.build_finish_errors()
+    except Exception as e:  # noqa: BLE001
+        return [f"finish check failed: {type(e).__name__}: {str(e)[:160]}"]
+    return [e for e in errs if not str(e).startswith("report field empty")]
+
+
 def start_closeout(h, reason):
     """At a feedback stop: deterministic tools, report.md, and a close-out when review or report fields are open.
     Returns a log dict; h.closeout is set when the agent gets the close-out."""
     log = _deterministic_tools(h)
     render(h)
     review, empty = open_review(h.ws), empty_fields(h.ws)
-    if not review and not empty:
+    blockers = finish_blockers(h)
+    if not review and not empty and not blockers:
         render(h, closing=True)
         a18_state.update(h, "feedback stop")
         return dict(closeout=False, tools=log)
@@ -438,15 +454,17 @@ def start_closeout(h, reason):
         + nl + "1 Answer every unanswered major critique issue with respond_critique(s): when the issue is a real error in "
         "the model, fix it (replace_function, then check_model, then run_analysis and run_sensitivity"
         + (", run_three_optima" if getattr(h, "atomic", False) else "") + ") and answer 'fixed'; otherwise answer "
-        "'rejected' with the reason." + nl + "2 Fill the empty report fields with fill_report, using the numbers in "
-        "report.md." + nl + "3 Call finish." + nl
-        + f"Unanswered major issues: {review}" + nl + f"Empty report fields: {empty}" + nl + nl + "run_state.json:" + nl
+        "'rejected' with the reason." + nl + "2 Fix the other finish errors listed below (after a model change, rerun "
+        "the check tools they name)." + nl + "3 Fill the empty report fields with fill_report, using the numbers in "
+        "report.md." + nl + "4 Call finish." + nl
+        + f"Unanswered major issues: {review}" + nl + f"Empty report fields: {empty}" + nl
+        + f"Other finish errors: {blockers}" + nl + nl + "run_state.json:" + nl
         + json.dumps(a18_state.public_state(h.ws), ensure_ascii=False, default=str) + nl + nl
         + "critique.json (unanswered major issues):" + nl
         + json.dumps([i for r in (_json(h.ws / "critique.json") or {}).get("rounds", []) for i in r.get("issues", [])
                       if i.get("id") in review], ensure_ascii=False)[:8000]
         + nl + "Read report.md (read_file) for the numbers.")
-    return dict(closeout=True, tools=log, open_review=review, empty_fields=empty)
+    return dict(closeout=True, tools=log, open_review=review, empty_fields=empty, finish_errors=blockers)
 
 
 def closeout_write_only(h):
@@ -491,4 +509,4 @@ def final_close(h):
     a18_state.update(h, "close-out end")
     c = getattr(h, "closeout", None) or {}
     return dict(tools=log, closeout_usd=round(h.usd_now() - c["usd0"], 3) if c else 0.0,
-                open_review=open_review(h.ws), empty_fields=empty_fields(h.ws))
+                open_review=open_review(h.ws), empty_fields=empty_fields(h.ws), finish_errors=finish_blockers(h))

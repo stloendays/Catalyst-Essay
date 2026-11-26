@@ -105,6 +105,14 @@ class Stub(bm.BuildMixin):
                              cheapest_changes=0)])), encoding="utf-8")
         return "{}"
 
+    def b_assess_assumptions(self):
+        self.calls.append("assess_assumptions")
+        return "{}"
+
+    def b_check_atomic(self):
+        self.calls.append("check_atomic")
+        return "{}"
+
     def b_run_three_optima(self):
         self.calls.append("run_three_optima")
         (self.ws / "three_optima.json").write_text(json.dumps({"atomic": 1, "input_fingerprint": "x"}), encoding="utf-8")
@@ -222,7 +230,7 @@ def t6_closeout(tmp):
     h.usd = 40.0
     log = a19.start_closeout(h, "feedback converged: test")
     assert log["closeout"] and log["open_review"] == ["r1:balance"] and len(log["empty_fields"]) == 4
-    assert h.calls == ["run_analysis", "run_sensitivity", "run_three_optima"]
+    assert h.calls == ["run_analysis", "run_sensitivity", "assess_assumptions", "check_atomic", "run_three_optima"]
     assert "r1:balance" in h.closeout_brief and "fill_report" in h.closeout_brief and "3 USD" in h.closeout_brief
     assert "r1:minor" not in h.closeout_brief.split("critique.json (unanswered major issues):")[1]
     assert a19.closeout_over(h) is None
@@ -241,7 +249,16 @@ def t6_closeout(tmp):
     for k in a19.FIELDS:
         done.b_fill_report(k, "text for " + k)
     assert a19.start_closeout(done, "feedback converged: test") == dict(closeout=False, tools=[
-        "run_analysis: ok", "run_sensitivity: ok"]) and not getattr(done, "closeout", None)
+        "check_model: ok", "run_analysis: ok", "run_sensitivity: ok", "assess_assumptions: ok"]) and not getattr(done, "closeout", None)
+    blocked = Stub(tmp / "co3")
+    files(blocked, answered=True)
+    for k in a19.FIELDS:
+        blocked.b_fill_report(k, "text for " + k)
+    blocked.build_finish_errors = lambda: ["open debt: x", "report field empty (fill_report): answer"]
+    log = a19.start_closeout(blocked, "feedback converged: test")
+    assert log["closeout"] and log["finish_errors"] == ["open debt: x"]           # other finish errors open a close-out
+    assert "Other finish errors: ['open debt: x']" in blocked.closeout_brief
+    assert a19.final_close(blocked)["finish_errors"] == ["open debt: x"]
 
 
 def t8_write_window(tmp):
@@ -447,6 +464,9 @@ def t14_correlations_and_database(tmp):
     assert 130 < db["values"]["Cp_gas_J_mol_K"]["value"] < 145
     r = dict(parameter="tc", **db["values"]["Tc_K"]["sources_row"])
     assert corr.source_failures(ws, [r]) == [] and corr.source_failures(ws, [dict(r, value=600)])
+    derived = dict(r, type="design", value=0.9965, location=r["location"] + "; computed from Tc")
+    assert corr.source_failures(ws, [derived]) == []                       # design value computed from a lookup
+    assert corr.source_failures(ws, [dict(derived, location="estimates.json#nope")])
     import re as _re
     assert _re.search(r"https?://", r["source"])                           # passes the published-source URL rule
     text = json.dumps(corr.catalogue()).lower() + json.dumps(a19_tools.EXAMPLES).lower()
