@@ -1,0 +1,9 @@
+{
+ "id": "A18-BLIND3-A1",
+ "written": "2026-11-26T11:30:00",
+ "amends": "PREREG_A18_BLIND3.json",
+ "change": "Interruption under the rule of PREREG_A17_BLIND3_A2.json (user, 2026-11-24). nh3dec_a18_r2 (pid 34532, started 2026-11-26T10:52:20) was ended from outside: on 2026-11-26 the user stopped the A18 round to move the harness to A19; the main session wrote D:/agent_runs/_a18.stop ('user 2026-11-26: stop A18 round; harness moves to A19', 11:14) and ran 'taskkill /T /F /PID 34532'. Evidence: launcher log a18_blind3 '11:14:20 nh3dec_a18_r2 exit 1' (taskkill /F exit code) followed by 'stop file present ... no new starts ... exit'; no Python traceback in nh3dec_a18_r2.stdout.txt; trace.jsonl ends at turn 8 (set_stage extraction) with no error; ledger left at status running (8.4 min, 0.67 USD list-equivalent, 9 agent calls); no Kernel-Power/User32/EventLog/BugCheck/Winlogon events in the System log after 10:50. The end was not caused by the agent's work, so it is an interruption, not a failure. Because the round itself is stopped by the user (stop file present), no repeat nh3dec_a18_r2b is started under A18. nh3dec_a18_r1 (finished 10:51) is unaffected. Run directories are kept unchanged; no frozen file is changed.",
+ "interrupted": [
+  "nh3dec_a18_r2"
+ ]
+}
