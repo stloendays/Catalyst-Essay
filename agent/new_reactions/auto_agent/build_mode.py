@@ -73,10 +73,13 @@ import workflow
 import feedback
 import a17_tools
 import a18_state
+import a19
+import a19_tools
+import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A18"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file are on from these values
-A16, A17, A18 = "A16", "A17", "A18"
+FEEDBACK_AMENDMENT = "A19"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template are on from these values
+A16, A17, A18, A19 = "A16", "A17", "A18", "A19"
 
 
 def feedback_on(h):
@@ -92,6 +95,11 @@ def a17_on(h):
 def a18_on(h):
     """A18 state file, feedback-stage context resets and feedback stop for builds stamped A18+."""
     return registry.enabled(h) and getattr(h, "amendment", "") >= A18
+
+
+def a19_on(h):
+    """A19 review before convergence, close-out, report template and declared selectivity for builds stamped A19+."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A19
 
 
 def modeling_brief(h):
@@ -449,7 +457,11 @@ class BuildMixin:
         return json.dumps([self.b_resolve_debt(**item) for item in items])
 
     def b_respond_critiques(self, items):
-        return json.dumps([self.b_respond_critique(**item) for item in items])
+        if not a19_on(self):
+            return json.dumps([self.b_respond_critique(**item) for item in items])
+        out = [self._record_response(**item) for item in items]      # A19: one reviewer check for the batch
+        rejected = [json.loads(o)["id"] for o in out if not o.startswith("refused") and json.loads(o).get("response", {}).get("action") == "rejected"]
+        return json.dumps(dict(answers=out, reviewer_check=self._check_rejections(rejected)))
 
     # ---------------- guarded script runner and download block
     def b_submit_flowsheet(self):
@@ -502,6 +514,8 @@ class BuildMixin:
         return out + (check() if check else "")
 
     def b_write_file(self, path, content):
+        if a19_on(self) and Path(path).name.lower() == "report.md":
+            return "refused: report.md is rendered by the harness from the workspace files (A19); fill its text fields with fill_report"
         if Path(path).name.lower() == "model.py" and not getattr(self, "flowsheet_ok_time", None):
             return "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet"
         return self.t_write_file(path, content)
@@ -509,7 +523,7 @@ class BuildMixin:
     def b_run_python(self, name, code, timeout_s):
         if "model.py" in code.lower() and not getattr(self, "flowsheet_ok_time", None):
             return "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet"
-        if re.search(r"[A-Za-z]:[\\/]", code) or ".." in re.sub(r"\.\.\.", "", code) or "os.chdir" in code:
+        if re.search(r"(?<![A-Za-z])[A-Za-z]:[\\/]", code) or ".." in re.sub(r"\.\.\.", "", code) or "os.chdir" in code:
             return "rejected: use relative paths inside the workspace only (no drive letters, no '..', no chdir)"
         return self.t_run_python(name, code, timeout_s)
 
@@ -582,8 +596,46 @@ class BuildMixin:
         species = {s: {"MW": self.formula_mw(s)} for s in names if s}
         nu = parse_equation(getattr(self, "reaction", ""))
         ratio = abs(nu[product] / nu[key]) if nu.get(product) and nu.get(key) else 1.0
-        return {"stoich": {"key": key, "product": product, "product_per_key": ratio}, "species": species,
-                "lab_feed": {"default_y_key": None, "default_ratio": ({cofeed: None} if cofeed and cofeed != "none" else {})}}
+        stoich = {"key": key, "product": product, "product_per_key": ratio}
+        if a19_on(self) and a19.selectivity_default(self.ws) is not None:
+            stoich["S_default"] = a19.selectivity_default(self.ws)      # A19: declared by stoichiometry
+        cfg = {"stoich": stoich, "species": species,
+               "lab_feed": {"default_y_key": None, "default_ratio": ({cofeed: None} if cofeed and cofeed != "none" else {})}}
+        if a19_on(self):
+            cfg["corrections"] = a19_tools.corrections_map(self.ws)      # A19: literature corrections
+        return cfg
+
+    def b_fill_report(self, field, text):
+        return a19.fill_report(self, field, text)
+
+    def b_declare_selectivity(self, reason):
+        out = a19.declare_selectivity(self, reason)
+        self.log({"declare_selectivity": (reason or "")[:300]})
+        return out
+
+    def b_correct_record(self, paper, idx, field, value, unit, kind, location, reason):
+        out = a19_tools.correct_record(self, paper, idx, field, value, unit, kind, location, reason)
+        self.log({"correct_record": dict(paper=paper, idx=idx, field=field, value=value, kind=kind, out=out[:120])})
+        return out
+
+    def b_show_example(self, topic):
+        return a19_tools.show_example(topic)
+
+    def b_list_correlations(self):
+        return json.dumps(correlations.catalogue(), ensure_ascii=False)
+
+    def b_estimate_constant(self, method, inputs):
+        if isinstance(inputs, str):
+            try:
+                inputs = json.loads(inputs or "{}")
+            except ValueError:
+                return "refused: inputs must be a JSON object text, e.g. '{\"T_K\": 500}'"
+        if not isinstance(inputs, dict):
+            return "refused: inputs must be a JSON object"
+        return json.dumps(correlations.estimate(self.ws, method, inputs), ensure_ascii=False, default=str)
+
+    def b_lookup_property(self, species, properties, T_K=None):
+        return json.dumps(correlations.lookup(self.ws, species, properties, T_K), ensure_ascii=False, default=str)
 
     def b_check_records(self, key, product, cofeed):
         self.card = (key, product, cofeed)
@@ -648,9 +700,13 @@ class BuildMixin:
             (self.ws / "model_check.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
             return json.dumps(res)
         flowsheet = json.loads(fp.read_text(encoding="utf-8"))
+        called = None
         try:
             m = self._load_model()
-            ref = m.reference()
+            if a19_on(self):                   # A19: record which functions reference() really calls
+                ref, called = a19_tools.traced_reference(m, self.ws)
+            else:
+                ref = m.reference()
             key, product = m.REACTION["key"], m.REACTION["product"]
             stoich_min = m.REACTION["MW"][key] / m.REACTION["MW"][product]
         except Exception as e:  # noqa: BLE001
@@ -679,6 +735,10 @@ class BuildMixin:
                 tag = "reference" if rec is None else f"{rec['paper']}#{rec['idx']}"
                 if registry.enabled(self):
                     cov = registry.coverage(self.ws, out)
+                    if rec is None and called is not None:     # A19: declared modules must be called
+                        integ = a19_tools.integration_failures(out, called)
+                        cov['blocks'] = cov['blocks'] + integ
+                        cov['passed'] = not cov['blocks']
                     inter = interfaces.check(m, out, flowsheet, self._basis(), atomic_contract)
                     hybrid_coverage.append(dict(record=tag, **cov))
                     hybrid_interfaces.append(dict(record=tag, **inter))
@@ -990,14 +1050,16 @@ class BuildMixin:
         p.write_text(json.dumps(d, indent=2), encoding="utf-8")
         return json.dumps(row)
 
-    def _critic_call(self, payload):
+    def _critic_call(self, payload, instructions=None):
         import llm_route
         router = llm_route.Router(CRITIC_MODEL)
+        if instructions is None:
+            instructions = CRITIC_INSTRUCTIONS + (lean_chem.CRITIC_ADDENDUM if lean_chem.enabled(self) else "")
 
         def call(client):   # API-YES ChatGPT-account routes accept only streamed Responses calls
             done = None
             for ev in client.responses.create(model=CRITIC_MODEL, store=False, stream=True,
-                                              instructions=CRITIC_INSTRUCTIONS + (lean_chem.CRITIC_ADDENDUM if lean_chem.enabled(self) else ""), input=[{"role": "user", "content": json.dumps(payload)}],
+                                              instructions=instructions, input=[{"role": "user", "content": json.dumps(payload)}],
                                               text={"format": {"type": "json_object"}}):
                 if getattr(ev, "type", "") == "response.completed":
                     done = ev.response
@@ -1016,6 +1078,10 @@ class BuildMixin:
         payload = {"reaction": self.reaction, "physics": ref["physics"], "parts": ref["parts"]}
         for name in ("flowsheet.json", "basis.json", "sources.csv", "evidence_debt.json"):
             payload[name] = (self.ws / name).read_text(encoding="utf-8")
+        if a19_on(self):                       # A19: the reviewer also sees literature corrections and estimates
+            for name in (a19_tools.CORRECTIONS_FILE, correlations.ESTIMATES_FILE):
+                if (self.ws / name).exists():
+                    payload[name] = (self.ws / name).read_text(encoding="utf-8")[:30000]
         # Reserve a round before making a call, including failed/malformed responses.
         doc["rounds"].append(dict(completed=False, issues=[]))
         path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
@@ -1037,18 +1103,37 @@ class BuildMixin:
         return json.dumps(result)
 
     def b_respond_critique(self, id, action, note):
+        out = self._record_response(id, action, note)
+        if a19_on(self) and action == "rejected" and not out.startswith("refused"):
+            return json.dumps(dict(answer=out, reviewer_check=self._check_rejections([id])))   # A19
+        return out
+
+    def _record_response(self, id, action, note):
         if action not in ("fixed", "rejected") or not note.strip():
             raise ValueError("response needs action and note")
         p = self.ws / "critique.json"
         doc = json.loads(p.read_text(encoding="utf-8"))
         issue = next(x for r in doc["rounds"] for x in r["issues"] if x["id"] == id)
+        if a19_on(self) and action == "rejected" and a19.rejection_refused(issue):
+            return "refused: " + a19.rejection_refused(issue)
         issue["response"] = dict(action=action, note=note, time=datetime.now().isoformat())
         p.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         return json.dumps(issue)
 
+    def _check_rejections(self, ids):
+        checks = a19.check_rejections(self, ids)
+        reopened = [c["id"] for c in checks if c["verdict"] == "reopened"]
+        if reopened:
+            checks.append(dict(note=f"reopened by the reviewer: {reopened}. They count as unanswered: fix the model "
+                                    "and answer 'fixed', or reject again with evidence from the files "
+                                    f"(at most {a19.REJECTION_CHECKS} reviewer checks per issue)."))
+        return checks
+
     def build_finish_errors(self):
         if not self._is_v3():
             return []
+        if a19_on(self):
+            a19.render(self)                   # A19: report.md is the template rendered from the current files
         errors = []
         if registry.enabled(self):
             errors += workflow.finish_errors(self.ws, STAGES)
@@ -1084,6 +1169,14 @@ class BuildMixin:
                 errors.append("open debt: " + x["item"])
             elif x["status"] == "kept_as_uncertainty" and x["item"] not in report:
                 errors.append("report must list uncertainty: " + x["item"])
+        if a19_on(self):
+            errors += ["report field empty (fill_report): " + k for k in a19.empty_fields(self.ws)]
+            errors += [f"report field {k}: numbers not found in the result files {v}"
+                       for k, v in a19.unmatched_by_field(self.ws).items() if v]
+            sp = self.ws / "sources.csv"
+            if sp.exists():
+                with open(sp, encoding="utf-8", newline="") as fh:
+                    errors += ["sources.csv " + e for e in correlations.source_failures(self.ws, list(csv.DictReader(fh)))]
         critique = json.loads((self.ws / "critique.json").read_text(encoding="utf-8"))
         if not critique["rounds"]:
             errors.append("request_critique required")
@@ -1295,28 +1388,40 @@ def run_sensitivity(h, max_records=80):
         return re.sub(r"\s+", "", str(recs[min(ok)[1]]["catalyst"]).lower()) if ok else None
 
     c0, e0, k0 = evaluate()
-    rows = []
+    keep_going = a19_on(h)          # A19: a bound where the reference plant is infeasible is recorded, not fatal
+    rows, infeasible = [], []
     for key, lo, hi, kind in _sensitivity_items(h):
         old = m.PARAMS[key]
         res = {}
         try:
             for tag, v in (("low", lo), ("high", hi)):
                 m.PARAMS[key] = v
-                c, e, k = evaluate()
+                try:
+                    c, e, k = evaluate()
+                except Exception as exc:  # noqa: BLE001
+                    if not keep_going:
+                        raise
+                    res[tag] = dict(value=v, infeasible=f"{type(exc).__name__}: {str(exc)[:200]}")
+                    infeasible.append(dict(parameter=key, side=tag, value=v, error=res[tag]["infeasible"]))
+                    continue
                 fin = [i for i in range(len(k)) if math.isfinite(k[i]) and math.isfinite(k0[i])]
                 res[tag] = dict(value=v, cost=c, energy=e, cheapest=cheapest(k),
                                 spearman=float(spearmanr([k[i] for i in fin], [k0[i] for i in fin]).statistic) if len(fin) > 2 else None)
         finally:
             m.PARAMS[key] = old
-        swing = max(res["low"]["cost"], res["high"]["cost"], c0) - min(res["low"]["cost"], res["high"]["cost"], c0)
+        ok = [res[t] for t in res if "cost" in res[t]]
+        costs = [r["cost"] for r in ok] + [c0]
+        swing = max(costs) - min(costs)
         rows.append(dict(parameter=key, kind=kind, low=res["low"], high=res["high"], cost_swing_pct=100 * swing / c0,
-                         cheapest_changes=any(res[t]["cheapest"] != cheapest(k0) for t in res),
-                         min_spearman=min((res[t]["spearman"] for t in res if res[t]["spearman"] is not None), default=None)))
+                         cheapest_changes=any(r["cheapest"] != cheapest(k0) for r in ok),
+                         min_spearman=min((r["spearman"] for r in ok if r["spearman"] is not None), default=None)))
     rows.sort(key=lambda r: -r["cost_swing_pct"])
     out = dict(input_fingerprint=h._fingerprint(), reference_cost=c0, reference_energy_GJ_per_t=e0, n_records=len(recs),
                base_cheapest=cheapest(k0), parameters=rows,
                conclusion_robust=dict(cheapest_unchanged=sum(not r["cheapest_changes"] for r in rows), n=len(rows),
                                       ranking_spearman_min=min((r["min_spearman"] for r in rows if r["min_spearman"] is not None), default=None)))
+    if keep_going:
+        out["infeasible_bounds"] = infeasible
     (h.ws / "sensitivity.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
     return dict(out, parameters=rows[:15])
 

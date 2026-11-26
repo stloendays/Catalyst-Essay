@@ -342,7 +342,9 @@ def stop_reason(h, usd_of):
     """Reason to end the run, or None. Only after the feedback stage was entered and the checks pass."""
     if not getattr(h, "feedback_entered", False) or not checks_passed(h):
         return None
-    if getattr(h, "_a18_unchanged", 0) >= UNCHANGED_ITERATIONS:
+    from build_mode import a19_on           # A19: answering the review changes no model line; count only once it is answered
+    review_open = a19_on(h) and bool(__import__("a19").open_review(h.ws))
+    if getattr(h, "_a18_unchanged", 0) >= UNCHANGED_ITERATIONS and not review_open:
         return f"feedback converged: {UNCHANGED_ITERATIONS} feedback iterations in a row without a substantive model change"
     errs = _finish_errors(h)
     rest = [e for e in errs if not e.startswith(TAIL)]
