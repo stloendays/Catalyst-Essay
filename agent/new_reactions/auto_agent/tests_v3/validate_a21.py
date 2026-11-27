@@ -353,11 +353,17 @@ def t8_turns(tmp):
         (s.ws / "ocr" / "p1.md").write_text("x", encoding="utf-8")
         return json.dumps(dict(returncode=0, parsed_now=[{"f": "p1"}], from_library=[], md_files=["p1.md"]))
     s.b_ocr_papers = fake_ocr
-    s.f_extract_papers = lambda *a: order.append("extract") or json.dumps(dict(extracted=[{"paper": "p1", "n": 3}]))
-    out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
-    assert order == ["ocr", "extract"] and out["ocr_first"]["parsed_now"] == 1 and out["extracted"][0]["n"] == 3
-    out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
-    assert order[2:] == ["extract"] and "ocr_first" not in out
+    import lean_chem
+    real_extract = lean_chem.extract_papers
+    lean_chem.extract_papers = lambda h, *a, **k: (order.append("extract" if k.get("trim") else "untrimmed")
+                                                   or json.dumps([dict(paper="p1", n_records=3)]))
+    try:
+        out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
+        assert order == ["ocr", "extract"] and out["ocr_first"]["parsed_now"] == 1 and out["extracted"][0]["n"] == 3
+        out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
+        assert order[2:] == ["extract"] and "ocr_first" not in out
+    finally:
+        lean_chem.extract_papers = real_extract
     s20 = Stub(tmp / "w8b", "A20")
     s20.f_extract_papers = lambda *a: "{}"
     s20.b_ocr_papers = lambda: order.append("ocr20") or "{}"
@@ -412,11 +418,16 @@ def t9_review_fixes(tmp):
         n_ocr.append(1)
         raise TimeoutError("docling")
     s.b_ocr_papers = broken_ocr
-    s.f_extract_papers = lambda *a: json.dumps(dict(extracted=[]))
-    out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
-    assert "TimeoutError" in out["ocr_first"]["error"] and out["ocr_first"]["not_parsed"] == ["bad.pdf"]
-    s.b_extract_papers("r", "a", "b", "none", "s")
-    assert len(n_ocr) == 1
+    import lean_chem
+    real_extract = lean_chem.extract_papers
+    lean_chem.extract_papers = lambda h, *a, **k: json.dumps([])
+    try:
+        out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
+        assert "TimeoutError" in out["ocr_first"]["error"] and out["ocr_first"]["not_parsed"] == ["bad.pdf"]
+        s.b_extract_papers("r", "a", "b", "none", "s")
+        assert len(n_ocr) == 1
+    finally:
+        lean_chem.extract_papers = real_extract
     # after the feedback stage, literature tools do not switch the stage (each switch would reset the context)
     hh = types.SimpleNamespace(stage="search", feedback_entered=True, b_set_stage=lambda *a: 1 / 0)
     assert a21.auto_stage(hh, "screen_papers") is None
@@ -490,6 +501,91 @@ def t9_review_fixes(tmp):
         requests.get = old_req
 
 
+PAPER = """=== PAGE 1 ===
+A catalyst paper
+Abstract: Ni catalysts were tested.
+1. Introduction
+Earlier work reached 55% conversion [3].
+2. Experimental
+Tests at 350 °C, 1 bar, GHSV 20000 h-1.
+[TABLE 1]
+| Catalyst | X (%) |
+| Ni/Al2O3 | 72.4 |
+
+Acknowledgements
+We thank the funding agency 4711.
+References
+[1] A. Author, J. Catal. 2019, 371, 108.
+[2] B. Author, Appl. Catal. B 2020, 270, 118846.
+=== PAGE 9 ===
+[TABLE 2]
+| Catalyst | S (%) |
+| Ni/CeO2 | 98.7 |
+
+Fig. 5 Stability of Ni/CeO2 at 400 °C for 100 h.
+Supporting Information
+Table S1 lists 66.6% conversion.
+"""
+
+
+def t10_extraction(tmp):
+    import md_trim
+    import lean_chem
+    import full_mode
+    t, dropped = md_trim.trim(PAPER)
+    for kept in ("Earlier work reached 55%", "350 °C", "72.4", "=== PAGE 9 ===", "98.7", "Fig. 5 Stability", "66.6%"):
+        assert kept in t, kept
+    for gone in ("funding agency 4711", "J. Catal. 2019", "118846"):
+        assert gone not in t, gone
+    assert dropped > 0
+    # cross-run extraction cache: the second build with the same paper extracts nothing; the text sent is trimmed
+    sent, calls = [], []
+    real = full_mode.chain.extract
+
+    def fake_extract(ws, factory, model, reaction, key, product, cofeed, scope, stems=None, workers=6, usage_csv=None,
+                     effort="medium", text_fn=None):
+        rows = []
+        for st in stems:
+            calls.append(st)
+            sent.append(text_fn(((Path(ws) / "ocr" / f"{st}.md").read_text(encoding="utf-8"))) if text_fn else None)
+            (Path(ws) / "extracted" / f"{st}.json").write_text(json.dumps(dict(records=[{"x": 1}], notes="")), encoding="utf-8")
+            rows.append(dict(paper=st, prompt_tokens=100, completion_tokens=10, n_records=1))
+        return rows
+    full_mode.chain.extract = fake_extract
+
+    def ws_with_paper(name):
+        s = Stub(tmp / name)
+        for sub in ("pdf", "ocr", "extracted"):
+            (s.ws / sub).mkdir(exist_ok=True)
+        (s.ws / "pdf" / "10_1_x.pdf").write_bytes(b"%PDF same bytes")
+        (s.ws / "ocr" / "10_1_x.md").write_text(PAPER, encoding="utf-8")
+        (s.ws / "ocr" / "10_1_x_figs.json").write_text("[]", encoding="utf-8")
+        s.extract_model, s.extract_workers, s.extraction_cache_root = "m", 2, tmp / "xcache"
+        s.tok = dict(extract_in=0, extract_out=0, extract_calls=0)
+        return s
+    try:
+        a = ws_with_paper("w10a")
+        out = json.loads(a.b_extract_papers("CO2 methanation", "CO2", "CH4", "H2", "scope A"))
+        assert out["cache_hits"] == 0 and calls == ["10_1_x"] and "118846" not in sent[0] and "72.4" in sent[0]
+        b = ws_with_paper("w10b")
+        out = json.loads(b.b_extract_papers("Sabatier reaction (other wording)", "CO2", "CH4", "H2", "scope B"))
+        assert out["cache_hits"] == 1 and calls == ["10_1_x"] and out["extracted"][0]["cache_hit"]
+        assert (b.ws / "extracted" / "10_1_x.json").exists() and b.tok["extract_in"] == 0
+        c = ws_with_paper("w10c")                      # another product: no hit
+        json.loads(c.b_extract_papers("r", "CO2", "CO", "H2", "s"))
+        assert calls == ["10_1_x", "10_1_x"]
+        # a legacy entry keyed on the full text is still used
+        d = ws_with_paper("w10d")
+        stable = [full_mode.chain.EXTRACT_PROMPT, "CO2", "C2H6", "H2"]
+        legacy = json.dumps([stable, full_mode.chain.SCHEMA, PAPER, [], "medium"], sort_keys=True)
+        cache = lean_chem.ExtractionCache(tmp / "xcache")
+        cache.put(cache.path(d.ws / "pdf" / "10_1_x.pdf", legacy, "m"), dict(records=[{"legacy": 1}], notes=""))
+        out = json.loads(d.b_extract_papers("r", "CO2", "C2H6", "H2", "s"))
+        assert out["cache_hits"] == 1 and calls == ["10_1_x", "10_1_x"]
+    finally:
+        full_mode.chain.extract = real
+
+
 def t6_wiring():
     assert bm.FEEDBACK_AMENDMENT >= "A21"
     src = (A / "runner.py").read_text(encoding="utf-8")
@@ -533,4 +629,6 @@ if __name__ == "__main__":
         print("8 fewer turns: literature stages from the tool, OCR inside extract_papers, per-step deadlines: PASS")
         t9_review_fixes(tmp)
         print("9 independent-review fixes: PASS")
-    print("A21 validation: 9/9 PASS")
+        t10_extraction(tmp)
+        print("10 extraction: trimmed parse, cross-run cache: PASS")
+    print("A21 validation: 10/10 PASS")

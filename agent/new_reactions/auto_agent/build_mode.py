@@ -619,7 +619,16 @@ class BuildMixin:
                 failed.update(left)            # not retried on every extract_papers call (ocr_papers still can)
                 if left:
                     ocr["not_parsed"] = left[:20]
-        if lean_chem.enabled(self) and getattr(self, "reuse_extraction", False):
+        if a21_on(self):
+            # A21: cross-run extraction cache (same paper, same reactant/product/co-feed, same prompt template, schema,
+            # images and model) and the parse without its reference list and back matter
+            rows = json.loads(lean_chem.extract_papers(self, reaction, key_reactant, product,
+                                                       None if cofeed.lower() == "none" else cofeed, scope, trim=True))
+            out = json.dumps(dict(extracted=[dict(paper=r["paper"], n=r.get("n_records"), error=r.get("error"),
+                                                  **({"cache_hit": True} if r.get("cache_hit") else {})) for r in rows],
+                                  cache_hits=sum(bool(r.get("cache_hit")) for r in rows),
+                                  files=len(list((self.ws / "extracted").glob("*.json")))))
+        elif lean_chem.enabled(self) and getattr(self, "reuse_extraction", False):
             out = lean_chem.extract_papers(self, reaction, key_reactant, product, None if cofeed.lower() == "none" else cofeed, scope)
         else:
             out = self.f_extract_papers(reaction, key_reactant, product, cofeed, scope)
