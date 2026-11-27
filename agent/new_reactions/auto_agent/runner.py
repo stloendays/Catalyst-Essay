@@ -590,6 +590,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 if getattr(self, "atomic", False):
                     import dft_db                  # A21: open DFT databases for the atomic layer
                     tools = tools + [dft_db.TOOL]
+            import a22
+            if a22.a22_on(self):                   # A22: task card, consistency checks, near-tie ranking
+                instructions += a22.install(self, self.build)
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -886,7 +889,9 @@ SEALED_OUTPUTS = ("registry.py", "interfaces.py", "workflow.py", "interface_chec
                   "atomic_check.json", "three_optima.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "prices.json",
                   # A21: the harness-computed paper weights and the logged estimates/database values the source check
                   # trusts are written only by fixed tools
-                  "paper_weights.json", "estimates.json")
+                  "paper_weights.json", "estimates.json",
+                  # A22: the task card and the kinetics helper are fixed by the task / harness
+                  "task_card.json", "kinetics_fit.py")
 AGENT_WRITERS = {"write_file", "run_python", "replace_function"}   # A17: replace_function writes files too
 
 

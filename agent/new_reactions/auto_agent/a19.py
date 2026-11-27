@@ -349,6 +349,9 @@ def render(h, closing=False):
         if an.get("cost_change_at_reference"):
             L += ["Cost change at the reference (USD/t): " + ", ".join(f"{k}: {_fmt(v, 2)}" for k, v in
                                                                        an["cost_change_at_reference"].items()), ""]
+    import a22
+    if a22.a22_on(h):                          # A22: leading group of catalysts
+        L += a22.report_lines(ws)
     to = _json(ws / "three_optima.json")
     if to:
         keys = [k for k in to if k != "input_fingerprint"][:12]

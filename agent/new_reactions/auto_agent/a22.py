@@ -1,0 +1,432 @@
+"""Amendment A22 (user 2026-11-27): run-to-run consistency. On for V3.6+ builds stamped amendment >= "A22" (keeps
+A16-A21). Generic: no reaction, catalyst or plant names. Motivated by two A21 builds of one reaction whose reference
+costs differed by 11 % and whose cheapest catalysts differed (work/a22_upgrade/claude_findings_2026-11-27.md):
+
+1 Program checks in check_model (they fail the gate):
+  module_outputs     a value read from an agent module's output with .get(key, fallback) hides a wrong key: the model
+                     silently used the fallback (the lab rate instead of the transferred plant rate);
+  activity_transfer  a record measured away from the plant temperature must reach the plant through its lab
+                     temperature: moving the record's T_K must move its plant cost;
+  transfer_spread    records of one catalyst (one paper) at different lab temperatures map to one plant activity; a
+                     spread above SPREAD_MAX means the transfer law disagrees with the paper's own data;
+  separator_pressure a pressure-driven separator lets one stream down and keeps the other near the feed pressure;
+  task_card          the reaction's task card fixes product purity and pressure, capacity, hours and whether fuel may
+                     be bought; the model must deliver them;
+  design_variables   a design-like parameter (temperature, pressure, recovery, purge, split, conversion) is type=design
+                     and optimised; a fixed value needs a published/measured source or the task card.
+  Records near equilibrium (X >= SAT_FRAC * X_eq at the record's own T, P) are lower bounds of the activity: they are
+  costed but leave the ranking and the transfer checks.
+2 Ranking by near-tie groups: catalysts whose best plant cost lies within TIE_REL of the cheapest form the leading group;
+  the report gives the group and the catalyst share of the cost. Review impact counts a ranking change only when the
+  leading groups before and after a fix do not overlap.
+3 Finish: the reference plant is at the design optimum (optimize_design) within OPT_REL.
+4 Review (user 2026-11-27): graded by impact; the lack of direct validation at plant conditions is not by itself a
+  failure (modelling extrapolates); the extrapolation must be stated (data range, target, basis, bounds) and its effect
+  on the conclusions bounded; minor issues may be deferred with a reason.
+"""
+import ast
+import json
+import math
+import re
+import shutil
+from pathlib import Path
+
+A22 = "A22"
+HERE = Path(__file__).resolve().parent
+CARD_DIR = HERE / "task_cards"
+CARD_FILE = "task_card.json"
+HELPER = "kinetics_fit.py"
+SAT_FRAC = 0.9          # X >= 0.9 X_eq: near equilibrium, the record bounds the activity from below
+SPREAD_MAX = 10.0       # plant activity of one catalyst from its lab temperature series
+T_AWAY_K = 25.0         # records further than this from the plant temperature must be transferred
+DT_PROBE_K = 20.0
+MAX_SPREAD_CALLS = 400  # plant_cost calls of the spread check (check_model time)
+TIE_REL = 0.01          # near-tie group: within 1 % of the cheapest plant cost
+OPT_REL = 0.01          # reference within 1 % of the design optimum at finish
+SEP_KEEP = 0.8          # one outlet of a pressure-driven separator leaves at >= 0.8 x feed pressure
+FIRED_TYPES = ("furnace", "fired_heater", "boiler", "heater", "burner")
+HARNESS_FILES = {"unitops", "physics_gate", "unitops_equipment", "mkm_solver", "kinetics_fit", "correlations"}
+DESIGN_KEYS = ("recovery", "purge_fraction", "split_fraction", "split_ratio", "reflux", "recycle_ratio", "per_pass",
+               "reactor_t", "reactor_p")
+NOT_DESIGN = ("capital", "price", "finance", "cost", "basis", "feed", "utilities", "kinetics", "thermo")
+
+
+def a22_on(h):
+    import a21
+    return a21.a21_on(h) and getattr(h, "amendment", "") >= A22
+
+
+def _json(p, default=None):
+    try:
+        return json.loads(Path(p).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+# ------------------------------------------------------------------ task card
+def install(h, build_key):
+    """Copy the task card and the kinetics helper into the workspace; return the prompt text for the card."""
+    src = CARD_DIR / f"{build_key}.json"
+    if src.exists() and not (h.ws / CARD_FILE).exists():
+        shutil.copyfile(src, h.ws / CARD_FILE)
+    shutil.copyfile(HERE / HELPER, h.ws / HELPER)
+    card = _json(h.ws / CARD_FILE)
+    return PROMPT + (card_text(card) if card else "")
+
+
+def card_text(card):
+    prod = card.get("product") or {}
+    L = ["", "", "A22 task card (task_card.json; fixed by the task, not yours to change):"]
+    L.append(f"- product {prod.get('species')}: purity >= {prod.get('purity_mol_frac')} mol fraction"
+             + (f", delivered at >= {prod.get('P_bar')} bar" if prod.get("P_bar") is not None else
+                ", delivery pressure your choice (state it)"))
+    L.append(f"- capacity {card.get('capacity_t_per_y')} t product per year, {card.get('operating_hours_per_y')} h per year")
+    if card.get("purchased_fuel") == "not_allowed":
+        L.append("- purchased fuel is NOT allowed: process heat comes from process streams (off-gas, a share of the "
+                 "feed burned and counted in the feed), recovered heat or electricity")
+    else:
+        L.append("- purchased fuel is allowed at the price-table price")
+    if card.get("note"):
+        L.append("- " + card["note"])
+    L.append("Cite these as type=published with source 'task_card.json' and location the card field.")
+    return "\n".join(L)
+
+
+def card_failures(card, out):
+    """Task-card conditions on one plant_cost output (also used inside optimize_design)."""
+    if not card:
+        return []
+    fails = []
+    prod = card.get("product") or {}
+    sp = prod.get("species")
+    bp = ((out.get("physics") or {}).get("boundary") or {}).get("product") or {}
+    got = bp.get(sp) if sp else None
+    if sp and not isinstance(got, dict):
+        fails.append(f"task card: physics.boundary.product must report {sp}")
+    elif sp:
+        if prod.get("purity_mol_frac") is not None and float(got.get("mol_frac") or 0) < float(prod["purity_mol_frac"]) - 1e-9:
+            fails.append(f"task card: product purity {got.get('mol_frac')} < {prod['purity_mol_frac']}")
+        if prod.get("P_bar") is not None and float(got.get("P_bar") or 0) < 0.99 * float(prod["P_bar"]):
+            fails.append(f"task card: product delivered at {got.get('P_bar')} bar < {prod['P_bar']} bar")
+    cap = (out.get("balances") or {}).get("capacity_t_per_y")
+    if card.get("capacity_t_per_y") and (cap is None or abs(float(cap) - card["capacity_t_per_y"]) > 1e-6 * card["capacity_t_per_y"]):
+        fails.append(f"task card: capacity_t_per_y {cap} != {card['capacity_t_per_y']}")
+    if card.get("purchased_fuel") == "not_allowed":
+        for u in (out.get("physics") or {}).get("units", []):
+            bought = float(u.get("purchased_energy_GJ_per_t") or 0)
+            power = float(u.get("power_GJ_per_t") or u.get("electricity_GJ_per_t") or 0)
+            fired = (str(u.get("type", "")).lower() in FIRED_TYPES or u.get("service") == "heating"
+                     or any(w in str(u.get("name", "")).lower() for w in ("furnace", "fired", "boiler", "burner")))
+            if fired and u.get("service") != "cooling" and bought > 1e-9 and power <= 1e-12:
+                fails.append(f"task card: {u.get('name')} buys {bought:.3g} GJ/t of fuel or heat; purchased fuel is not "
+                             "allowed (heat from off-gas, feed burned as fuel and counted in the feed, recovered heat or "
+                             "electricity)")
+    return fails
+
+
+def basis_failures(card, basis):
+    if not card:
+        return []
+    fails = []
+    hrs = (basis.get("operating_hours_per_y") or {})
+    hv = hrs.get("value") if isinstance(hrs, dict) else hrs
+    if card.get("operating_hours_per_y") and (hv is None or abs(float(hv) - card["operating_hours_per_y"]) > 1e-6):
+        fails.append(f"task card: basis operating_hours_per_y {hv} != {card['operating_hours_per_y']}")
+    return fails
+
+
+# ------------------------------------------------------------------ separators
+def separator_failures(out):
+    fails = []
+    for u in (out.get("physics") or {}).get("units", []):
+        if u.get("type") != "separation" and u.get("energy_method") != "unitops.separator_energy":
+            continue
+        pin = u.get("P_in_bar") or (u.get("feed") or {}).get("P_bar")
+        outs = [o.get("P_out_bar") for o in (u.get("outlet_pressures") or [])] or \
+               [o.get("P_bar") for o in (u.get("outlets") or [])]
+        outs = [float(x) for x in outs if x is not None]
+        if not pin or len(outs) < 2 or float(pin) <= 1.5:
+            continue
+        if u.get("energy_method") == "unitops.separator_energy" and max(outs) < SEP_KEEP * float(pin):
+            fails.append(f"{u.get('name')}: every outlet leaves below {SEP_KEEP} x the feed pressure ({_r(pin)} bar; "
+                         f"outlets {[_r(x) for x in outs]} bar). A pressure-driven separator lets one stream down; the "
+                         "other (PSA product, membrane retentate) keeps the feed pressure. Set that outlet's P_out_bar "
+                         "near the feed pressure instead of recompressing it")
+    return fails
+
+
+def _r(x):
+    return round(float(x), 3)
+
+
+# ------------------------------------------------------------------ module outputs
+def module_output_failures(ws):
+    """.get(key, fallback) on a value returned by an agent module (workspace modules/ or a workspace .py that is not a
+    harness copy): a wrong key silently returns the fallback."""
+    ws = Path(ws)
+    p = ws / "model.py"
+    try:
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return []
+    local = {q.stem for q in (ws / "modules").glob("*.py")} | {q.stem for q in ws.glob("*.py")}
+    local -= HARNESS_FILES | {"model", "atomic", "__init__"}
+    alias = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name.split(".")[-1] in local:
+                    alias[a.asname or a.name] = a.name
+        elif isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[-1] in local:
+            for a in n.names:
+                alias[a.asname or a.name] = n.module      # imported function: its calls return module output
+    if not alias:
+        return []
+
+    def from_module(call):
+        f = call.func
+        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+            return f.value.id in alias
+        return isinstance(f, ast.Name) and f.id in alias
+
+    results = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and from_module(n.value):
+            for t in n.targets:
+                if isinstance(t, ast.Name):
+                    results.add(t.id)
+    fails = []
+    for n in ast.walk(tree):
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get" and len(n.args) >= 2):
+            base = n.func.value
+            direct = isinstance(base, ast.Call) and from_module(base)
+            if direct or (isinstance(base, ast.Name) and base.id in results):
+                key = n.args[0].value if isinstance(n.args[0], ast.Constant) else "?"
+                fails.append(f"model.py line {n.lineno}: .get({key!r}, fallback) on a module output; read it as out[{key!r}] "
+                             "so a wrong key raises instead of silently using the fallback")
+    return sorted(set(fails))
+
+
+# ------------------------------------------------------------------ records near equilibrium
+def x_eq(m, rec):
+    """Equilibrium conversion of the key reactant at the record's own T and P; 1.0 when it cannot be computed."""
+    try:
+        from physics_gate import equilibrium_conversion
+        R = m.REACTION
+        y = float(rec.get("y_key") or 1.0)
+        feed = {R["key"]: 1.0} if y >= 0.999 else {R["key"]: y, "Ar": 1.0 - y}
+        return float(equilibrium_conversion(R["nu"], R["key"], feed, float(rec["T_K"]), max(float(rec.get("P_bar") or 1.0), 0.05)))
+    except Exception:  # noqa: BLE001
+        return 1.0
+
+
+def saturated(m, rec):
+    try:
+        return float(rec.get("X") or 0) >= SAT_FRAC * x_eq(m, rec)
+    except (TypeError, ValueError):
+        return False
+
+
+def _catkey(c):
+    return re.sub(r"\s+", "", str(c).lower())
+
+
+# ------------------------------------------------------------------ transfer checks
+def transfer_failures(m, recs, ref):
+    """activity_transfer and transfer_spread on the records (at most 40 probes)."""
+    live, spread = [], []
+    Tp = (ref.get("operating") or {}).get("T_K")
+    if not Tp:
+        return live, spread
+    sat = {i: saturated(m, r) for i, r in enumerate(recs)}
+    away = [r for i, r in enumerate(recs) if not sat[i] and abs(float(r["T_K"]) - float(Tp)) > T_AWAY_K][:10]
+    responds_r = responds_T = 0
+    for r in away:
+        try:
+            c0 = m.plant_cost(r)["cost_usd_per_t"]
+            if abs(m.plant_cost(dict(r, r=r["r"] * 2))["cost_usd_per_t"] - c0) > 1e-9 * abs(c0):
+                responds_r += 1
+                if abs(m.plant_cost(dict(r, T_K=float(r["T_K"]) + DT_PROBE_K))["cost_usd_per_t"] - c0) > 1e-9 * abs(c0):
+                    responds_T += 1
+        except Exception:  # noqa: BLE001
+            continue
+    if responds_r and not responds_T:
+        live.append(f"{responds_r} records measured more than {T_AWAY_K:.0f} K from the plant temperature "
+                    f"({_r(Tp)} K): their plant cost depends on the lab rate but not on the lab temperature, so the lab "
+                    "rate is used as if measured at the plant. Transfer it (e.g. Arrhenius with the apparent activation "
+                    "energy from kinetics_fit.apparent_Ea(rec, default))")
+    groups = {}
+    for i, r in enumerate(recs):
+        if not sat[i]:
+            groups.setdefault((r["paper"], _catkey(r["catalyst"])), []).append(r)
+    calls = 0
+    for (paper, cat), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        if calls >= MAX_SPREAD_CALLS:
+            break
+        Ts = {round(float(r["T_K"])) for r in rs}
+        if len(Ts) < 2 or max(Ts) - min(Ts) < 30:
+            continue
+        byT = {}
+        for r in rs[:16]:
+            calls += 1
+            try:
+                # stability apart: the probe compares activity only (same catalyst, no cycle time)
+                cc = float(m.plant_cost(dict(r, t_cycle_h=None))["parts"].get("catalyst") or 0)
+            except Exception:  # noqa: BLE001
+                continue
+            if cc > 0:
+                byT.setdefault(round(float(r["T_K"])), []).append(math.log(cc))
+        # one value per lab temperature (geometric mean): scatter at one temperature is data, not the transfer law
+        vals = [(math.exp(sum(v) / len(v)), T) for T, v in byT.items()]
+        if len(vals) >= 2:
+            hi, lo = max(vals), min(vals)
+            if hi[0] / lo[0] > SPREAD_MAX:
+                spread.append(f"{paper} {rs[0]['catalyst']}: catalyst cost {lo[0]:.4g} (lab {lo[1]:.0f} K) to "
+                              f"{hi[0]:.4g} (lab {hi[1]:.0f} K), {hi[0] / lo[0]:.1f}x > {SPREAD_MAX:.0f}x: one catalyst, one "
+                              "plant activity. The transfer law disagrees with this paper's temperature series: convert "
+                              "integral records with kinetics_fit.rate_constant(r, X, x_eq) and use the paper's own "
+                              "apparent activation energy (kinetics_fit.apparent_Ea(rec, default, x_eq=...)), or anchor "
+                              "the catalyst on kinetics_fit.nearest_record(rec, T_plant)")
+        if len(spread) >= 8:
+            break
+    return live, spread
+
+
+def source_failures(rows):
+    """A design-like parameter with type assumption must be optimised (type=design) or fixed by the task card."""
+    fails = []
+    for row in rows:
+        key = (row.get("parameter") or "")
+        typ = (row.get("type") or "").strip().lower()
+        k = key.lower()
+        designish = k.startswith(("design.", "design_")) or (not k.startswith(NOT_DESIGN) and any(w in k for w in DESIGN_KEYS))
+        if typ == "assumption" and designish and "task_card" not in (row.get("note") or "") + (row.get("source") or ""):
+            fails.append(f"{key}: a design choice is type=design with low/high and is set by optimize_design; a fixed "
+                         "value needs a measured/published source or the task card")
+    return fails
+
+
+def check(h, m, ref, recs):
+    """All A22 gate failures for check_model: {name: [messages]}."""
+    import csv
+    card = _json(h.ws / CARD_FILE)
+    out = {"module_outputs": module_output_failures(h.ws), "separator_pressure": separator_failures(ref),
+           "task_card": card_failures(card, ref) + basis_failures(card, _json(h.ws / "basis.json", {}) or {})}
+    live, spread = transfer_failures(m, recs, ref)
+    out["activity_transfer"], out["transfer_spread"] = live, spread
+    sp = h.ws / "sources.csv"
+    if sp.exists():
+        with sp.open(encoding="utf-8") as fh:
+            out["design_variables"] = source_failures(list(csv.DictReader(fh)))
+    return {k: v for k, v in out.items() if v}
+
+
+# ------------------------------------------------------------------ ranking
+def ranking(m, df, ref):
+    """Near-tie group over catalysts (best non-saturated record each), catalyst share of the cost."""
+    import pandas as pd
+    d = df.copy()
+    d["saturated"] = [saturated(m, r) for r in d.to_dict("records")]
+    d["catkey"] = [_catkey(c) for c in d.catalyst]
+    ok = d[~d.saturated]
+    if ok.empty:
+        return dict(status="no unsaturated record", n_saturated=int(d.saturated.sum()))
+    best = ok.loc[ok.groupby(["paper", "catkey"]).cost.idxmin()].sort_values("cost")
+    c0 = float(best.cost.iloc[0])
+    tie = best[best.cost <= c0 * (1 + TIE_REL)]
+    share = lambda row: (float(getattr(row, "part_catalyst", 0) or 0) / float(row.cost)) if row.cost else None   # noqa: E731
+    group = [dict(paper=r.paper, catalyst=r.catalyst, T_C=round(float(r.T_K) - 273.15), cost=round(float(r.cost), 2),
+                  catalyst_share=round(share(r), 5) if share(r) is not None else None) for r in tie.itertuples()]
+    ref_parts = ref.get("parts") or {}
+    rc = float(ref.get("cost_usd_per_t") or 0)
+    return dict(tie_rel=TIE_REL, n_costed=int(len(d)), n_saturated=int(d.saturated.sum()),
+                n_catalysts=int(len(best)), cheapest_cost=round(c0, 2), leading_group=group[:30],
+                leading_group_size=len(group),
+                runner_up_outside=(dict(catalyst=best.iloc[len(tie)].catalyst, paper=best.iloc[len(tie)].paper,
+                                        cost=round(float(best.iloc[len(tie)].cost), 2)) if len(best) > len(tie) else None),
+                reference_catalyst_share=round(float(ref_parts.get("catalyst", 0) or 0) / rc, 5) if rc else None,
+                spread_best_to_median_pct=round(100 * (float(best.cost.median()) - c0) / c0, 3),
+                note=("catalysts in the leading group differ by less than the tie tolerance; the group, not a single "
+                      "catalyst, is the result"))
+
+
+def group_of(costs, tol=TIE_REL):
+    """Leading group of a list [(catalyst, cost)]."""
+    ok = [(c, v) for c, v in costs if v is not None]
+    if not ok:
+        return set()
+    best = {}
+    for c, v in ok:
+        best[_catkey(c)] = min(v, best.get(_catkey(c), math.inf))
+    c0 = min(best.values())
+    return {k for k, v in best.items() if v <= c0 * (1 + tol)}
+
+
+def rank_changed(before, after):
+    """A fix changes the ranking only when the leading groups before and after do not overlap."""
+    return not (group_of(before) & group_of(after))
+
+
+# ------------------------------------------------------------------ finish
+def finish_errors(h):
+    errs = []
+    d = _json(h.ws / "design_opt.json")
+    if d is None:
+        return ["run optimize_design and adopt its optimum (A22: the reference plant is at the design optimum)"]
+    opt = (d.get("optimum") or {}).get("cost_usd_per_t")
+    mc = _json(h.ws / "model_check.json", {}) or {}
+    rc = ((mc.get("reference") or {}).get("cost"))
+    if opt and rc and rc > opt * (1 + OPT_REL):
+        errs.append(f"reference cost {rc:.6g} is more than {100 * OPT_REL:.0f} % above the design optimum {opt:.6g} "
+                    "(design_opt.json): adopt the optimum in sources.csv, or rerun optimize_design if the model changed")
+    an = _json(h.ws / "analysis.json", {}) or {}
+    if "a22_ranking" not in an:
+        errs.append("rerun run_analysis (A22 near-tie ranking missing)")
+    return errs
+
+
+def report_lines(ws):
+    an = _json(Path(ws) / "analysis.json", {}) or {}
+    rk = an.get("a22_ranking") or {}
+    if not rk.get("leading_group"):
+        return []
+    L = ["## Leading group (A22)", "",
+         f"Catalysts within {100 * rk['tie_rel']:.0f} % of the cheapest plant cost ({rk['cheapest_cost']} USD/t): "
+         f"{rk['leading_group_size']} of {rk['n_catalysts']}; records near equilibrium (lower bounds, not ranked): "
+         f"{rk['n_saturated']} of {rk['n_costed']}. Catalyst share of the reference cost: {rk.get('reference_catalyst_share')}.", ""]
+    L += ["| catalyst | paper | T (°C) | cost (USD/t) | catalyst share |", "|---|---|---|---|---|"]
+    L += [f"| {g['catalyst']} | {g['paper']} | {g['T_C']} | {g['cost']} | {g['catalyst_share']} |" for g in rk["leading_group"][:15]]
+    ru = rk.get("runner_up_outside")
+    if ru:
+        L += ["", f"First catalyst outside the group: {ru['catalyst']} ({ru['paper']}) at {ru['cost']} USD/t."]
+    return L + [""]
+
+
+# ------------------------------------------------------------------ review
+CHECKLIST_C3 = ("C3", "Kinetics and extrapolation: the rate law and its parameters have sources; the report states the "
+                "range of the records (T, P, conversion), the plant condition, the basis of the extrapolation and its "
+                "bounds (program_checks P6). The absence of direct measurements at the plant condition is NOT a "
+                "failure: modelling extrapolates. fail only when the extrapolation is not stated, or when it is "
+                "physically inconsistent (wrong sign or order of magnitude against the records), or when the sensitivity "
+                "results show the reference cost moving by >= 5 % or the leading group changing over the stated range "
+                "and the report does not bound its conclusion accordingly.")
+CRITIC_ADD = """
+Grade by consequence (A22): fail an item only for a defect that could change physical feasibility, the reference cost
+by more than about 1 %, the leading group of catalysts, or a main conclusion. Missing direct validation at the plant
+condition, small deviations and wording go to notes. Do not ask for experiments or data that the literature does not
+contain."""
+
+PROMPT = """
+
+A22 consistency: check_model also checks that values read from your modules use out['key'] (no .get fallback), that
+records measured away from the plant temperature are transferred through their lab temperature, that one catalyst's
+temperature series maps to one plant activity (spread <= 10x; kinetics_fit.apparent_Ea(rec, default) gives the
+apparent activation energy fitted on that paper's own records), that a pressure-driven separator keeps one outlet near
+the feed pressure, and the task card. kinetics_fit.py (read-only, in the workspace) has rate_constant(r, X, x_eq) for
+integral records, apparent_Ea(rec, default, x_eq=f) fitted on the paper's own temperature series, and
+nearest_record(rec, T_plant) to anchor a catalyst on its measurement nearest the plant. Records near equilibrium (X >= 0.9 X_eq) are lower bounds and are not ranked.
+Design choices (temperatures, pressures, recoveries, splits, conversions) are type=design and set by optimize_design;
+finish needs the reference within 1 % of the design optimum. The ranking result is the leading group (catalysts within
+1 % of the cheapest), not a single catalyst. Review: answer major issues by fixing or rejecting with evidence; minor
+issues may be deferred with a one-line reason; a missing direct validation of an extrapolation is not a defect when the
+extrapolation and its bounds are stated."""

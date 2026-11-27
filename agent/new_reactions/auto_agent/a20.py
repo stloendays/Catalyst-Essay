@@ -331,7 +331,9 @@ def impact_of_params(h, changes):
         ok = [i for i in range(len(recs)) if before[i][1] is not None and after[i][1] is not None]
         rho = _spearman([before[i][1] for i in ok], [after[i][1] for i in ok])
         cheap = lambda c: min((c[i] for i in ok), key=lambda x: x[1])[0] if ok else None   # noqa: E731
-        changed = (cheap(before) != cheap(after)) or rho < RANK_RHO
+        import a22
+        changed = (a22.rank_changed([before[i] for i in ok], [after[i] for i in ok]) if a22.a22_on(h)
+                   else cheap(before) != cheap(after)) or rho < RANK_RHO
         return _impact(100 * (after_pair["cost"] - base["cost"]) / base["cost"],
                        100 * (after_pair["energy"] - base["energy"]) / max(base["energy"], 1e-12),
                        "parameter fix applied to the reference plant and the records", rank_changed=changed,
@@ -377,7 +379,7 @@ def impact_of_record(h, recs, fix):
         cheap = lambda c: min((c[i] for i in ok), key=lambda x: x[1])[0]   # noqa: E731
         return _impact(100 * (after[j][1] - before[j][1]) / before[j][1], None,
                        "record correction: the record's cost and the ranking of the records",
-                       rank_changed=(cheap(before) != cheap(after)) or rho < RANK_RHO, rank_rho=round(rho, 4),
+                       rank_changed=(__import__('a22').rank_changed([before[i] for i in ok], [after[i] for i in ok]) if __import__('a22').a22_on(h) else cheap(before) != cheap(after)) or rho < RANK_RHO, rank_rho=round(rho, 4),
                        record=key, field=field, value=fix["value"])
     except Exception as e:  # noqa: BLE001
         return _impact(None, None, "record correction could not be applied", error=f"{type(e).__name__}: {str(e)[:200]}")
@@ -446,10 +448,24 @@ def sample_records(h, recs, round_no):
     return out
 
 
-def _bad_items(result):
+def checklist_for(h=None):
+    """A22: C3 judges whether the extrapolation is stated and bounded, not whether it was validated."""
+    import a22
+    if h is not None and a22.a22_on(h):
+        return [a22.CHECKLIST_C3 if c == "C3" else (c, t) for c, t in CHECKLIST]
+    return CHECKLIST
+
+
+def instructions_for(h=None):
+    import a22
+    return CRITIC_INSTRUCTIONS + (a22.CRITIC_ADD if h is not None and a22.a22_on(h) else "")
+
+
+def _bad_items(result, checklist=None):
+    checklist = checklist or CHECKLIST
     got = {c.get("id"): c for c in (result.get("checklist") or []) if isinstance(c, dict)}
     bad = []
-    for cid, _ in CHECKLIST:
+    for cid, _ in checklist:
         c = got.get(cid)
         if not c or c.get("verdict") not in ("pass", "fail", "not_applicable"):
             bad.append(f"{cid}: missing or invalid verdict")
@@ -457,7 +473,7 @@ def _bad_items(result):
             bad.append(f"{cid}: fail without evidence location")
         elif c["verdict"] == "fail" and not isinstance(c.get("fix"), dict):
             bad.append(f"{cid}: fail without fix")
-    extra = [k for k in got if k not in dict(CHECKLIST)]
+    extra = [k for k in got if k not in dict(checklist)]
     if extra:
         bad.append(f"items not in the checklist: {extra} (put such remarks in notes)")
     return bad
@@ -476,8 +492,9 @@ def request_critique(h):
     recs = h._records()
     prog = program_checks(h, ref, recs)
     pair = h._reference_pair(m)
+    CL, INSTR = checklist_for(h), instructions_for(h)
     payload = {"reaction": getattr(h, "reaction", ""), "physics": ref.get("physics"), "parts": ref.get("parts"),
-               "checklist": [dict(id=c, item=t) for c, t in CHECKLIST],
+               "checklist": [dict(id=c, item=t) for c, t in CL],
                "program_checks": prog["checks"], "sampled_records": sample_records(h, recs, n)}
     for name, lim in (("flowsheet.json", 30000), ("basis.json", 15000), ("sources.csv", 30000),
                       ("evidence_debt.json", 15000), ("decisions.jsonl", 20000), ("corrections.json", 15000),
@@ -495,10 +512,10 @@ def request_critique(h):
     doc["rounds"].append(dict(completed=False, issues=[]))
     path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
-    result, tin, tout = h._critic_call(payload, instructions=CRITIC_INSTRUCTIONS)
+    result, tin, tout = h._critic_call(payload, instructions=INSTR)
     h.tok["critic_in"] = h.tok.get("critic_in", 0) + tin
     h.tok["critic_out"] = h.tok.get("critic_out", 0) + tout
-    bad = _bad_items(result)
+    bad = _bad_items(result, CL)
     asked_again = False
     if bad:
         asked_again = True
@@ -506,13 +523,13 @@ def request_critique(h):
         payload["problems"] = bad + ["answer every checklist item C1-C5 with verdict, evidence location and reason; "
                                      "a fail needs a fix"]
         try:
-            result2, tin, tout = h._critic_call(payload, instructions=CRITIC_INSTRUCTIONS)
+            result2, tin, tout = h._critic_call(payload, instructions=INSTR)
             h.tok["critic_in"] += tin
             h.tok["critic_out"] += tout
             result = result2
         except Exception:  # noqa: BLE001
             pass
-        bad = _bad_items(result)
+        bad = _bad_items(result, CL)
     got = {c.get("id"): c for c in (result.get("checklist") or []) if isinstance(c, dict)}
 
     issues, checklist = [], []
@@ -521,7 +538,7 @@ def request_critique(h):
         issues.append(dict(id=f"r{n}:{x['check']}:{slug}", source="program", check=x["check"],
                            unit_or_item=x["unit_or_item"], issue=x["issue"], check_suggested=x["check_suggested"],
                            impact=x["impact"], severity=level(x["impact"])))
-    for cid, text in CHECKLIST:
+    for cid, text in CL:
         c = got.get(cid)
         ok = c and c.get("verdict") in ("pass", "fail", "not_applicable") and not (
             c["verdict"] == "fail" and (not str(c.get("evidence") or "").strip() or not isinstance(c.get("fix"), dict)))

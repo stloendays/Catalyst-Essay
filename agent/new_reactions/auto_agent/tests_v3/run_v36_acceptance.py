@@ -9,7 +9,7 @@ import time
 A=Path(__file__).resolve().parents[1]
 TESTS=['tests_v3/'+n+'.py' for n in ('validate_unitops','validate_v3','validate_v33','validate_v331',
        'validate_v34','validate_v35','validate_evaluation','validate_blind','validate_route_policy','validate_holdout_guard')]
-TESTS+=['physics_gate_validate.py','tests_v3/validate_v36.py','tests_v3/validate_a15.py','tests_v3/validate_a16.py','tests_v3/validate_a17.py','tests_v3/validate_a18.py','tests_v3/validate_a19.py','tests_v3/validate_a20.py','tests_v3/validate_a21.py','tests_v3/validate_price_lookup.py','tests_v3/validate_holdout_named.py','tests_v3/validate_cooling_window.py']
+TESTS+=['physics_gate_validate.py','tests_v3/validate_v36.py','tests_v3/validate_a15.py','tests_v3/validate_a16.py','tests_v3/validate_a17.py','tests_v3/validate_a18.py','tests_v3/validate_a19.py','tests_v3/validate_a20.py','tests_v3/validate_a21.py','tests_v3/validate_a22.py','tests_v3/validate_price_lookup.py','tests_v3/validate_holdout_named.py','tests_v3/validate_cooling_window.py']
 
 if __name__=='__main__':
     results=[]

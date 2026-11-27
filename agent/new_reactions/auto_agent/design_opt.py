@@ -136,6 +136,11 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
                         from atomic_layer import load_atomic
                         atomic = load_atomic(ws).ATOMIC
                     failures += interfaces.check(m, out, flow, basis, atomic)['blocks']
+                card_p = ws / 'task_card.json'
+                if card_p.exists():                     # A22: task card and separator pressures bound the search
+                    import a22
+                    failures += a22.card_failures(json.loads(card_p.read_text(encoding='utf-8')), out)
+                    failures += a22.separator_failures(out)
             metrics = dict(cost_usd_per_t=float(out['cost_usd_per_t']),
                            energy_GJ_per_t=float(out['balances']['energy_GJ_per_t']),
                            capex_usd=float(out['balances']['capex_usd']))

@@ -80,8 +80,8 @@ import a21
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A21"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first are on from these values
-A16, A17, A18, A19, A20, A21 = "A16", "A17", "A18", "A19", "A20", "A21"
+FEEDBACK_AMENDMENT = "A22"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first, A22 run-to-run consistency are on from these values
+A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
 def feedback_on(h):
@@ -112,6 +112,12 @@ def a20_on(h):
 def a21_on(h):
     """A21 deterministic first: source weights, chained checks, knowledge cache, compact outputs (A21+)."""
     return a21.a21_on(h)
+
+
+def a22_on(h):
+    """A22 run-to-run consistency (A22+)."""
+    import a22
+    return a22.a22_on(h)
 
 
 def modeling_brief(h):
@@ -322,7 +328,7 @@ BUILD_TOOLS += [
     _tool("resolve_debt", "Resolve an assessed evidence debt.", dict(item=_str, action={"type": "string", "enum": ["narrowed", "kept_as_uncertainty"]}, note=_str, evidence=_str)),
     _tool("request_critique", "Request independent artifact-only process review by a different model (at most two rounds)."),
     _tool("run_sensitivity", "After run_analysis: deterministic one-at-a-time sensitivity over all sourced ranges, assumptions and price-table ranges, on reference cost/energy and on the record ranking; writes sensitivity.json."),
-    _tool("respond_critique", "Respond to a critic issue.", dict(id=_str, action={"type": "string", "enum": ["fixed", "rejected"]}, note=_str)),
+    _tool("respond_critique", "Respond to a critic issue (A22 builds: minor and record issues may be 'deferred' with a one-line reason).", dict(id=_str, action={"type": "string", "enum": ["fixed", "rejected", "deferred"]}, note=_str)),
 ]
 ATOMIC_TOOLS = [_tool("check_atomic", "Validate atomic.py thermodynamics, volcano, provenance and plant link."),
                 _tool("run_three_optima", "After analysis compute atom/lab/plant optima, mapping, backward design and disagreements.")]
@@ -804,7 +810,7 @@ class BuildMixin:
         "idaes_check.json", "interface_check.json", "ledger.json", "model_check.json", "module_coverage.json",
         "paper_weights.json", "report_fields.json", "report_numbers.json", "review_checks.json", "run_state.json",
         "sensitivity.json", "stage_ledger.csv", "three_optima.json", "token_usage_extract.csv", "workflow_events.jsonl",
-        "trace.jsonl", "prices.json", "unitops.py", "physics_gate.py", "mkm_solver.py"))
+        "trace.jsonl", "prices.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "task_card.json", "kinetics_fit.py"))
 
     def _check_inputs_key(self, fp):
         """What a check_model result depends on beyond _fingerprint: the logged estimates and database values the source
@@ -885,6 +891,9 @@ class BuildMixin:
                 ref = m.reference()
             key, product = m.REACTION["key"], m.REACTION["product"]
             stoich_min = m.REACTION["MW"][key] / m.REACTION["MW"][product]
+            nu = m.REACTION.get("nu") or {}
+            if a22_on(self) and nu.get(key) and nu.get(product):   # A22: moles of key per mole of product from nu
+                stoich_min *= abs(nu[key]) / abs(nu[product])
         except Exception as e:  # noqa: BLE001
             res = dict(passed=False, error=f"{type(e).__name__}: {str(e)[:400]}")
             if feedback_on(self):          # A16: location, call chain, producer of a missing file/key; history
@@ -986,6 +995,13 @@ class BuildMixin:
             fails["decisions"] += design_opt.decision_failures(self._jsonlines("decisions.jsonl"))
         if registry.enabled(self):
             fails['ranking_strategy'] = design_opt.ranking_failures(self._basis())
+        import a22
+        if a22.a22_on(self) and ref is not None:       # A22: run-to-run consistency gate
+            try:
+                for k, v in a22.check(self, m, ref, recs).items():
+                    fails.setdefault(k, []).extend(v)
+            except Exception as e:  # noqa: BLE001
+                fails.setdefault("a22", []).append(f"A22 checks could not run: {type(e).__name__}: {str(e)[:200]}")
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
@@ -1074,6 +1090,9 @@ class BuildMixin:
             w = a21.weight_by_paper(self.ws)
             s["paper_weights"] = {p: w.get(p) for p in sorted(df.paper.unique())}
             s["weighted_catalysts"] = a21.weighted_catalysts(df.to_dict("records"), w)[:15]
+        import a22
+        if a22.a22_on(self):                   # A22: leading group within the tie tolerance, near-equilibrium records apart
+            s["a22_ranking"] = a22.ranking(m, df, ref)
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
         return json.dumps(s, default=str)
 
@@ -1298,11 +1317,15 @@ class BuildMixin:
         return out
 
     def _record_response(self, id, action, note):
-        if action not in ("fixed", "rejected") or not note.strip():
-            raise ValueError("response needs action and note")
+        import a22
+        allowed = ("fixed", "rejected", "deferred") if a22.a22_on(self) else ("fixed", "rejected")
+        if action not in allowed or not note.strip():
+            raise ValueError("response needs action (" + " | ".join(allowed) + ") and note")
         p = self.ws / "critique.json"
         doc = json.loads(p.read_text(encoding="utf-8"))
         issue = next(x for r in doc["rounds"] for x in r["issues"] if x["id"] == id)
+        if action == "deferred" and issue.get("severity") == "major":
+            return "refused: a major issue is fixed or rejected with evidence; only minor and record issues can be deferred"
         if a19_on(self) and action == "rejected" and a19.rejection_refused(issue):
             return "refused: " + a19.rejection_refused(issue)
         issue["response"] = dict(action=action, note=note, time=datetime.now().isoformat())
@@ -1382,6 +1405,9 @@ class BuildMixin:
                 errors.append("incomplete critique round")
             blocking = a20.BLOCKING if (a20_on(self) and critique.get("amendment") == a20.A20) else ("major",)
             errors += [f"unanswered {x['severity']}: " + x["id"] for x in r["issues"] if x["severity"] in blocking and not x.get("response")]
+        import a22
+        if a22.a22_on(self):                   # A22: reference at the design optimum, near-tie ranking present
+            errors += a22.finish_errors(self)
         if getattr(self, "atomic", False):
             for name in ("atomic_check.json", "three_optima.json"):
                 p = self.ws / name
