@@ -169,7 +169,7 @@ def skeleton(flow):
 
 ALWAYS = {'read_file', 'write_file', 'set_stage', 'finish', 'workspace_digest'}
 A17_ALWAYS = {'lookup_api', 'lookup_price', 'replace_function'}   # allowed in every stage; offered only to A17 builds
-A19_ALWAYS = {'fill_report', 'declare_selectivity', 'correct_record', 'show_example', 'lookup_property', 'list_correlations', 'estimate_constant'}               # allowed in every stage; offered only to A19 builds
+A19_ALWAYS = {'fill_report', 'declare_selectivity', 'correct_record', 'show_example', 'lookup_property', 'list_correlations', 'estimate_constant', 'query_dft'}               # allowed in every stage; offered only to A19 builds
 LITERATURE = {'search_papers', 'screen_papers', 'download_papers', 'ocr_papers', 'extract_papers', 'check_records', 'extract_records'}
 MODEL = {'optimize_design', 'check_model', 'run_python', 'check_atomic', 'record_decision'}
 
@@ -201,7 +201,7 @@ def stage_allowed(stage, hybrid=False):
     elif stage in ('model_code', 'model_checks', 'atomic_model'):
         allowed |= MODEL
     elif stage == 'feedback':
-        allowed |= MODEL | {'assess_assumptions', 'resolve_debt', 'resolve_debts', 'request_critique', 'respond_critique', 'respond_critiques'}
+        allowed |= MODEL | {'assess_assumptions', 'resolve_debt', 'resolve_debts', 'request_critique', 'respond_critique', 'respond_critiques', 'estimate_impact'}
     elif stage in ('analysis', 'report'):
         allowed |= {'run_analysis', 'run_sensitivity', 'run_three_optima', 'run_python', 'check_model'}
     return allowed
@@ -244,12 +244,19 @@ class ExtractionCache:
         temp.replace(path)
 
 
-def extract_papers(h, reaction, key, product, cofeed, scope):
-    """Cache wrapper around the unchanged standard extraction implementation."""
+def extract_papers(h, reaction, key, product, cofeed, scope, trim=False):
+    """Cache wrapper around the unchanged standard extraction implementation. trim=True (A21) sends the parse without the
+    reference list and back matter (md_trim) and keys the cache on the text sent; a miss falls back to the key of the
+    full text, whose records are equally valid (A21 development data: 73-83 % of extraction spending re-extracted a
+    paper already extracted for the same reaction in an earlier build)."""
     import full_mode
     chain = full_mode.chain
     cache = ExtractionCache(getattr(h, 'extraction_cache_root', r'D:\agent_runs\_extraction_cache'))
     system = chain.EXTRACT_PROMPT.format(reaction=reaction, key=key, product=product, cofeed=cofeed or 'none', scope=scope)
+    text_fn = None
+    if trim:
+        import md_trim
+        text_fn = lambda t: md_trim.trim(t)[0]   # noqa: E731
     pending, paths, hits = [], {}, []
     for md in sorted((h.ws / 'ocr').glob('*.md')):
         out = h.ws / 'extracted' / (md.stem + '.json')
@@ -258,17 +265,20 @@ def extract_papers(h, reaction, key, product, cofeed, scope):
         pdf = next((p for p in sorted((h.ws / 'pdf').glob('*.pdf')) if p.stem[:60] == md.stem), None)
         if pdf:
             figs_path = md.with_name(md.stem + '_figs.json')
-            figs = json.loads(figs_path.read_text(encoding='utf-8'))
+            figs = json.loads(figs_path.read_text(encoding='utf-8')) if figs_path.exists() else []
             chosen = [f for f in figs if f['caption'] and any(w in f['caption'].lower() for w in chain.PERF)][:8]
             images = [(f, hashlib.sha256((md.parent / (md.stem + '_figs') / f['file']).read_bytes()).hexdigest())
                       for f in chosen if (md.parent / (md.stem + '_figs') / f['file']).exists()]
             # cache key: fixed prompt template + reaction species, not the agent's free-text reaction/scope wording, which
             # differs between builds (ch4_v34_t5 shared 5 papers with t4 and got 0 hits, 2026-11-15)
             stable = [chain.EXTRACT_PROMPT, key.strip(), product.strip(), (cofeed or 'none').strip()]
-            prompt = json.dumps([stable, chain.SCHEMA, md.read_text(encoding='utf-8'), images, 'medium'], sort_keys=True)
-            path = cache.path(pdf, prompt, h.extract_model)
+            full = md.read_text(encoding='utf-8')
+            keys = [json.dumps([stable, chain.SCHEMA, text_fn(full) if text_fn else full, images, 'medium'], sort_keys=True)]
+            if text_fn:
+                keys.append(json.dumps([stable, chain.SCHEMA, full, images, 'medium'], sort_keys=True))
+            path = cache.path(pdf, keys[0], h.extract_model)
             paths[md.stem] = path
-            data = cache.get(path)
+            data = next((d for d in (cache.get(cache.path(pdf, k, h.extract_model)) for k in keys) if d is not None), None)
             if data is not None:
                 data['_meta'] = dict(data.get('_meta', {}), tokens_in=0, tokens_out=0, seconds=0, cache_hit=True)
                 out.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
@@ -279,7 +289,8 @@ def extract_papers(h, reaction, key, product, cofeed, scope):
     rows = []
     if pending:
         rows = chain.extract(h.ws, lambda: h.extract_router.client, h.extract_model, reaction, key, product, cofeed, scope,
-                             stems=pending, workers=min(h.extract_workers, 8), usage_csv=h.ws / 'token_usage_extract.csv')
+                             stems=pending, workers=min(h.extract_workers, 8), usage_csv=h.ws / 'token_usage_extract.csv',
+                             text_fn=text_fn)
     for row in rows:
         if 'prompt_tokens' in row:
             h.tok['extract_in'] += row['prompt_tokens']

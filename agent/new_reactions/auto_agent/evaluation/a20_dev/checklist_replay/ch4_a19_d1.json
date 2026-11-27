@@ -1,0 +1,203 @@
+[
+ {
+  "attempt": 1,
+  "seconds": 47.0,
+  "checklist": {
+   "C1": "fail",
+   "C2": "fail",
+   "C3": "pass",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The OCR excerpt states that the catalytic performance evaluation was conducted at atmospheric pressure, whereas the extracted record reports P_bar=30.0.",
+   "C2": "The stated 10000 t_CH4/y reference scale does not match the cited 10 MW source basis corresponding to about 5759.82 t/y at 8000 h/y, and 40 bar absolute is not within the cited 35–54 bar gauge injection range.",
+   "C3": "The apparent activation energy and LHHW-style reversible kinetics are sourced, and P6 shows the 473.15 K and 10 bar reference conditions remain within the extracted record ranges.",
+   "C4": "Several decision entries cite unsupported or inconsistent values, including a 523.15 K shared reactor inlet and 0.08/0.05 GJ/t energy figures that do not agree with the model's 473.15 K reactor temperature and reported utility duties.",
+   "C5": "There are no prior program-issue responses to evaluate."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:SNG-product-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.1989 GJ/t of unit 'SNG product compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0003,
+     "d_energy_pct": 0.2036,
+     "rank_changed": false,
+     "method": "cooling duty 0.1989 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 8.889 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:P3:catalyst-share",
+    "severity": "major",
+    "source": "program",
+    "issue": "catalyst_share = 0.8429 lies outside the hydrogenation range [0, 0.1] (order-of-magnitude bounds for a complete commodity plant)",
+    "check_suggested": "check the basis and units of the quantity (plant total vs per tonne, kg vs t, annualisation); keep it only with a cited reason",
+    "impact": {
+     "d_cost_pct": 74.2873,
+     "d_energy_pct": null,
+     "rank_changed": false,
+     "method": "catalyst part capped at the range bound 0.1 of the cost"
+    }
+   },
+   {
+    "id": "r1:C1",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The OCR excerpt states that the catalytic performance evaluation was conducted at atmospheric pressure, whereas the extracted record reports P_bar=30.0.",
+    "check_suggested": "record fix: {\"record\": \"10_3389_fchem_2022_1041843#1\", \"field\": \"P_bar\", \"value\": 1.01325}",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": null,
+     "rank_changed": false,
+     "method": "record correction: the record's cost and the ranking of the records",
+     "rank_rho": 1.0,
+     "record": "10_3389_fchem_2022_1041843#1",
+     "field": "P_bar",
+     "value": 1.01325
+    }
+   },
+   {
+    "id": "r1:C2",
+    "severity": "major",
+    "source": "checklist",
+    "issue": "The stated 10000 t_CH4/y reference scale does not match the cited 10 MW source basis corresponding to about 5759.82 t/y at 8000 h/y, and 40 bar absolute is not within the cited 35–54 bar gauge injection range.",
+    "check_suggested": "parameter fix: {\"basis.capacity_t_per_y\": 5759.820482453407, \"basis.product.CH4.P_bar\": 50}",
+    "impact": {
+     "d_cost_pct": 0.2782,
+     "d_energy_pct": 8.1689,
+     "rank_changed": false,
+     "method": "parameter fix applied to the reference plant and the records",
+     "rank_rho": 1.0,
+     "cheapest_before": "15%Ce15%Ni/SBA-15 MW",
+     "cheapest_after": "15%Ce15%Ni/SBA-15 MW",
+     "changes": {
+      "basis.capacity_t_per_y": 5759.820482453407,
+      "basis.product.CH4.P_bar": 50.0
+     }
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "Several decision entries cite unsupported or inconsistent values, including a 523.15 K shared reactor inlet and 0.08/0.05 GJ/t energy figures that do not agree with the model's 473.15 K reactor temperature and reported utility duties.",
+    "check_suggested": "documentation fix: Revise the affected decisions to cite the actual model parameters and outputs, especially the 473.15 K reactor/interstage temperature and the reported cooling and separation duties, or explicitly label alternative values as external screening estimates.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 25234,
+  "critic_out": 2062
+ },
+ {
+  "attempt": 2,
+  "seconds": 41.7,
+  "checklist": {
+   "C1": "fail",
+   "C2": "fail",
+   "C3": "pass",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The OCR states that the catalytic performance evaluation was conducted at atmospheric pressure, which conflicts with the extracted pressure of 30 bar; the other sampled values are absent from their excerpts or are not contradicted.",
+   "C2": "The 10,000 t_CH4/y reference capacity does not match the cited 10 MW_CH4 source basis, which corresponds to approximately 5,759.82 t_CH4/y at 8,000 h/y and 50 GJ/t, while the pressure and condensation/knockout route are otherwise represented.",
+   "C3": "The kinetics decision cites the Koschany LHHW rate-law source and the 77,500 J/mol activation energy, while P6 confirms the 473.15 K and 10 bar reference point lies within the sampled temperature and pressure ranges.",
+   "C4": "The reactor decision states a shared 523.15 K inlet while the model uses 473.15 K, and the separation decision cites 0.05 GJ/t although the modeled knockout cooling duty is 5.0678 GJ/t.",
+   "C5": "No prior program-issue answers are present to evaluate."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:SNG-product-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.1989 GJ/t of unit 'SNG product compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0003,
+     "d_energy_pct": 0.2036,
+     "rank_changed": false,
+     "method": "cooling duty 0.1989 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 8.889 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:P3:catalyst-share",
+    "severity": "major",
+    "source": "program",
+    "issue": "catalyst_share = 0.8429 lies outside the hydrogenation range [0, 0.1] (order-of-magnitude bounds for a complete commodity plant)",
+    "check_suggested": "check the basis and units of the quantity (plant total vs per tonne, kg vs t, annualisation); keep it only with a cited reason",
+    "impact": {
+     "d_cost_pct": 74.2873,
+     "d_energy_pct": null,
+     "rank_changed": false,
+     "method": "catalyst part capped at the range bound 0.1 of the cost"
+    }
+   },
+   {
+    "id": "r1:C1",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The OCR states that the catalytic performance evaluation was conducted at atmospheric pressure, which conflicts with the extracted pressure of 30 bar; the other sampled values are absent from their excerpts or are not contradicted.",
+    "check_suggested": "record fix: {\"record\": \"10_3389_fchem_2022_1041843#1\", \"field\": \"P_bar\", \"value\": 1.01325}",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": null,
+     "rank_changed": false,
+     "method": "record correction: the record's cost and the ranking of the records",
+     "rank_rho": 1.0,
+     "record": "10_3389_fchem_2022_1041843#1",
+     "field": "P_bar",
+     "value": 1.01325
+    }
+   },
+   {
+    "id": "r1:C2",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The 10,000 t_CH4/y reference capacity does not match the cited 10 MW_CH4 source basis, which corresponds to approximately 5,759.82 t_CH4/y at 8,000 h/y and 50 GJ/t, while the pressure and condensation/knockout route are otherwise represented.",
+    "check_suggested": "parameter fix: {\"basis.capacity_t_per_y\": 5759.820482453407}",
+    "impact": {
+     "d_cost_pct": 0.2668,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "parameter fix applied to the reference plant and the records",
+     "rank_rho": 1.0,
+     "cheapest_before": "15%Ce15%Ni/SBA-15 MW",
+     "cheapest_after": "15%Ce15%Ni/SBA-15 MW",
+     "changes": {
+      "basis.capacity_t_per_y": 5759.820482453407
+     }
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The reactor decision states a shared 523.15 K inlet while the model uses 473.15 K, and the separation decision cites 0.05 GJ/t although the modeled knockout cooling duty is 5.0678 GJ/t.",
+    "check_suggested": "documentation fix: Correct the reactor decision to state the modeled 473.15 K design temperature and update the separation decision's cited energy value to the modeled water-knockout cooling duty of 5.067788686302009 GJ/t, or explicitly label 0.05 GJ/t as an alternative screening estimate rather than the selected model value.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 25234,
+  "critic_out": 2144
+ }
+]

@@ -1,0 +1,143 @@
+[
+ {
+  "attempt": 1,
+  "seconds": 45.6,
+  "checklist": {
+   "C1": "pass",
+   "C2": "fail",
+   "C3": "pass",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The excerpts support the reported temperatures, ambient-pressure conditions, feed ratio, and the 0.534 selectivity where stated, while values absent from the excerpts are not grounds for failure.",
+   "C2": "The 20 bar fixed-bed route is within the cited industrial pressure range and the membrane/recycle route is documented, but the 100000 t_CH4/y scale is explicitly an unsupported assumption rather than being matched to an industrial source.",
+   "C3": "The rate-law parameters have cited sources, the kinetics decision documents the transfer and equilibrium treatment, and P6 shows the 573.15 K and 20 bar reference point lies within the sampled temperature and pressure ranges.",
+   "C4": "Although most decisions cite modeled conditions, several decision records cite unsupported or inconsistent numerical details, including reactor and separator capital values that do not match the unit records and an optimizer file not supplied in the evidence.",
+   "C5": "No earlier program-issue answers are supplied for review."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:CO2-feed-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.3872 GJ/t of unit 'CO2 feed compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0035,
+     "d_energy_pct": 0.2091,
+     "rank_changed": false,
+     "method": "cooling duty 0.3872 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 8.845 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:P1:recycle-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.3415 GJ/t of unit 'recycle compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0031,
+     "d_energy_pct": 0.1844,
+     "rank_changed": false,
+     "method": "cooling duty 0.3415 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 8.845 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:C2",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "The 20 bar fixed-bed route is within the cited industrial pressure range and the membrane/recycle route is documented, but the 100000 t_CH4/y scale is explicitly an unsupported assumption rather than being matched to an industrial source.",
+    "check_suggested": "documentation fix: Add an industrial source and location supporting the 100000 t_CH4/y reference scale, or explicitly revise the scale claim so it is presented only as a screening assumption rather than as source-matched industrial evidence.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "Although most decisions cite modeled conditions, several decision records cite unsupported or inconsistent numerical details, including reactor and separator capital values that do not match the unit records and an optimizer file not supplied in the evidence.",
+    "check_suggested": "documentation fix: Correct the decision-record capital figures to the supplied model values (reactor unit capex_usd 19765625.0 and membrane separator capex_usd 6875000.0), and replace or substantiate the missing design_opt.json citation before claiming optimizer results.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 26979,
+  "critic_out": 2061
+ },
+ {
+  "attempt": 2,
+  "seconds": 31.4,
+  "checklist": {
+   "C1": "pass",
+   "C2": "pass",
+   "C3": "pass",
+   "C4": "fail",
+   "C5": "not_applicable"
+  },
+  "reasons": {
+   "C1": "The OCR excerpts support the reported temperatures, ambient pressures, H2/CO2 ratio and selectivity where stated, and they do not show conflicting values for fields that are absent from the excerpts.",
+   "C2": "The cited industrial ranges support the stated 100,000 t/y screening basis, 20 bar reactor-loop pressure, 40 bar product delivery and membrane-based separation with recycle, while the capacity is explicitly identified as an assumption.",
+   "C3": "The activation energy, reaction orders and water-inhibition parameter have cited sources, and P6 shows the 573.15 K and 20 bar reference point lies within the sampled-record ranges.",
+   "C4": "Several decision reasons contain stale or unsupported claims: the reactor alternative lists 14,621,062.5 USD instead of the modeled 19,765,625 USD, the separation alternative lists 6,880,500 USD instead of 6,875,000 USD, and the operating-window reason says accounting gates passed although P1 is false.",
+   "C5": "No answers to earlier program issues are supplied for review."
+  },
+  "issues": [
+   {
+    "id": "r1:P1:CO2-feed-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.3872 GJ/t of unit 'CO2 feed compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0035,
+     "d_energy_pct": 0.2091,
+     "rank_changed": false,
+     "method": "cooling duty 0.3872 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 8.845 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:P1:recycle-compressor",
+    "severity": "record",
+    "source": "program",
+    "issue": "cooling duty 0.3415 GJ/t of unit 'recycle compressor' has no cooling medium and no heat recovery, so its utility (cooling water, refrigeration or air cooling) is not accounted for",
+    "check_suggested": "name the cooling medium of the unit and count its utility (electricity of the cooling circuit, or refrigeration power)",
+    "impact": {
+     "d_cost_pct": 0.0031,
+     "d_energy_pct": 0.1844,
+     "rank_changed": false,
+     "method": "cooling duty 0.3415 GJ/t x 0.02 GJe/GJ cooling-circuit electricity x 8.845 USD/GJ average purchased-energy price"
+    }
+   },
+   {
+    "id": "r1:C4",
+    "severity": "record",
+    "source": "checklist",
+    "issue": "Several decision reasons contain stale or unsupported claims: the reactor alternative lists 14,621,062.5 USD instead of the modeled 19,765,625 USD, the separation alternative lists 6,880,500 USD instead of 6,875,000 USD, and the operating-window reason says accounting gates passed although P1 is false.",
+    "check_suggested": "documentation fix: Update decisions.jsonl reasons and cited comparison values to match the current model, including reactor capex 19,765,625 USD, membrane-separator capex 6,875,000 USD, and the failed P1 utility-accounting check.",
+    "impact": {
+     "d_cost_pct": 0.0,
+     "d_energy_pct": 0.0,
+     "rank_changed": false,
+     "method": "documentation only: no model number changes"
+    }
+   }
+  ],
+  "unchecked": [],
+  "asked_again": false,
+  "notes": [],
+  "critic_in": 26979,
+  "critic_out": 1472
+ }
+]

@@ -75,11 +75,13 @@ import a17_tools
 import a18_state
 import a19
 import a19_tools
+import a20
+import a21
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A19"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template are on from these values
-A16, A17, A18, A19 = "A16", "A17", "A18", "A19"
+FEEDBACK_AMENDMENT = "A21"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first are on from these values
+A16, A17, A18, A19, A20, A21 = "A16", "A17", "A18", "A19", "A20", "A21"
 
 
 def feedback_on(h):
@@ -100,6 +102,16 @@ def a18_on(h):
 def a19_on(h):
     """A19 review before convergence, close-out, report template and declared selectivity for builds stamped A19+."""
     return registry.enabled(h) and getattr(h, "amendment", "") >= A19
+
+
+def a20_on(h):
+    """A20 fixed review (program checks, checklist reviewer, grading by cost impact) for builds stamped A20+."""
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A20
+
+
+def a21_on(h):
+    """A21 deterministic first: source weights, chained checks, knowledge cache, compact outputs (A21+)."""
+    return a21.a21_on(h)
 
 
 def modeling_brief(h):
@@ -461,6 +473,7 @@ class BuildMixin:
             return json.dumps([self.b_respond_critique(**item) for item in items])
         out = [self._record_response(**item) for item in items]      # A19: one reviewer check for the batch
         rejected = [json.loads(o)["id"] for o in out if not o.startswith("refused") and json.loads(o).get("response", {}).get("action") == "rejected"]
+        rejected = [i for i in rejected if self._recheck(i)]
         return json.dumps(dict(answers=out, reviewer_check=self._check_rejections(rejected)))
 
     # ---------------- guarded script runner and download block
@@ -495,10 +508,22 @@ class BuildMixin:
         (self.ws / "flowsheet.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
         if lean_chem.enabled(self):
             (self.ws / "model_skeleton.py").write_text(lean_chem.skeleton(flowsheet), encoding="utf-8")
-        self.flowsheet_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.flowsheet_sha256 = self._flow_hash(path)
         self.flowsheet_ok_time = datetime.now().isoformat()
         self.log({"flowsheet_submitted": self.flowsheet_sha256[:16], "time": self.flowsheet_ok_time})
         return json.dumps(dict(passed=True, failures=[], sha256=self.flowsheet_sha256[:16]))
+
+    def _flow_hash(self, path):
+        data = Path(path).read_bytes()
+        return hashlib.sha256(a21.canonical_bytes("flowsheet.json", data) if a21_on(self) else data).hexdigest()
+
+    def b_query_knowledge(self, query, parameters):
+        import engineering_db                  # A21: verified generic engineering data, deterministic lookup
+        return json.dumps(engineering_db.query(self, query, parameters), ensure_ascii=False, default=str)
+
+    def b_query_dft(self, request, formulas):
+        import dft_db                          # A21: open DFT databases, request turned into formulas by the light model
+        return json.dumps(dft_db.query(self, request, formulas), ensure_ascii=False, default=str)
 
     def b_lookup_api(self, name):
         return a17_tools.lookup_api(name)
@@ -577,9 +602,46 @@ class BuildMixin:
         return self.f_screen_papers(criteria)
 
     def b_extract_papers(self, reaction, key_reactant, product, cofeed, scope):
-        if lean_chem.enabled(self) and getattr(self, "reuse_extraction", False):
-            return lean_chem.extract_papers(self, reaction, key_reactant, product, None if cofeed.lower() == "none" else cofeed, scope)
-        return self.f_extract_papers(reaction, key_reactant, product, cofeed, scope)
+        ocr = None
+        if a21_on(self):
+            # A21: OCR is a fixed step between download and extraction; extract_papers finishes it first (waits for the
+            # background pass, parses what is missing) instead of the agent spending a turn on ocr_papers
+            def missing():
+                return [p.name for p in (self.ws / "pdf").glob("*.pdf")
+                        if not (self.ws / "ocr" / (p.stem[:60] + ".md")).exists()]
+            failed = self.__dict__.setdefault("_ocr_failed", set())
+            if getattr(self, "_ocr_thread", None) is not None or set(missing()) - failed:
+                try:
+                    o = json.loads(self.b_ocr_papers())
+                    ocr = dict(returncode=o.get("returncode"), parsed_now=len(o.get("parsed_now") or []),
+                               from_library=len(o.get("from_library") or []), md_files=len(o.get("md_files") or []),
+                               **({"stderr_tail": o["stderr_tail"]} if o.get("stderr_tail") else {}),
+                               **({"background_error": o["background_error"]} if o.get("background_error") else {}))
+                except Exception as e:  # noqa: BLE001   extraction still runs on the parsed papers
+                    ocr = dict(error=f"{type(e).__name__}: {str(e)[:200]}")
+                left = missing()
+                failed.update(left)            # not retried on every extract_papers call (ocr_papers still can)
+                if left:
+                    ocr["not_parsed"] = left[:20]
+        if a21_on(self):
+            # A21: cross-run extraction cache (same paper, same reactant/product/co-feed, same prompt template, schema,
+            # images and model) and the parse without its reference list and back matter
+            rows = json.loads(lean_chem.extract_papers(self, reaction, key_reactant, product,
+                                                       None if cofeed.lower() == "none" else cofeed, scope, trim=True))
+            out = json.dumps(dict(extracted=[dict(paper=r["paper"], n=r.get("n_records"), error=r.get("error"),
+                                                  **({"cache_hit": True} if r.get("cache_hit") else {})) for r in rows],
+                                  cache_hits=sum(bool(r.get("cache_hit")) for r in rows),
+                                  files=len(list((self.ws / "extracted").glob("*.json")))))
+        elif lean_chem.enabled(self) and getattr(self, "reuse_extraction", False):
+            out = lean_chem.extract_papers(self, reaction, key_reactant, product, None if cofeed.lower() == "none" else cofeed, scope)
+        else:
+            out = self.f_extract_papers(reaction, key_reactant, product, cofeed, scope)
+        if ocr is None:
+            return out
+        try:
+            return json.dumps(dict(json.loads(out), ocr_first=ocr), ensure_ascii=False, default=str)
+        except (ValueError, TypeError):
+            return json.dumps(dict(ocr_first=ocr), default=str) + "\n" + str(out)
 
     # ---------------- records with a minimal reaction card (no plant parameters)
     @staticmethod
@@ -604,6 +666,9 @@ class BuildMixin:
         if a19_on(self):
             cfg["corrections"] = a19_tools.corrections_map(self.ws)      # A19: literature corrections
         return cfg
+
+    def b_estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation):
+        return a20.estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation)
 
     def b_fill_report(self, field, text):
         return a19.fill_report(self, field, text)
@@ -632,9 +697,17 @@ class BuildMixin:
                 return "refused: inputs must be a JSON object text, e.g. '{\"T_K\": 500}'"
         if not isinstance(inputs, dict):
             return "refused: inputs must be a JSON object"
+        if a21_on(self):                       # A21: exact cache of correlation estimates
+            ver = hashlib.sha256((Path(correlations.__file__)).read_bytes()).hexdigest()[:12]
+            return json.dumps(a21.cached_estimate(self.ws, method, inputs, correlations.estimate, ver),
+                              ensure_ascii=False, default=str)
         return json.dumps(correlations.estimate(self.ws, method, inputs), ensure_ascii=False, default=str)
 
     def b_lookup_property(self, species, properties, T_K=None):
+        if a21_on(self):                       # A21: scientific knowledge cache
+            return json.dumps(a21.cached_lookup(self.ws, species, properties or list(correlations.PROPERTIES), T_K,
+                                                lambda s, p, t: correlations.lookup(self.ws, s, p, t)),
+                              ensure_ascii=False, default=str)
         return json.dumps(correlations.lookup(self.ws, species, properties, T_K), ensure_ascii=False, default=str)
 
     def b_check_records(self, key, product, cofeed):
@@ -652,6 +725,11 @@ class BuildMixin:
                         break
         out = [dict(paper=k, records=v["records"], usable=v["usable"], main_missing=max(v["miss"], key=v["miss"].get) if v["miss"] else "")
                for k, v in sorted(per.items())]
+        if a21_on(self):                       # A21: source weight of each paper
+            w = a21.weight_by_paper(self.ws)
+            for o in out:
+                o["weight"] = w.get(o["paper"])
+            out.sort(key=lambda o: -(o["weight"] or 0))
         return json.dumps(dict(papers=out, usable_records=sum(o["usable"] for o in out), gates=gates))
 
     # ---------------- model contract
@@ -686,12 +764,110 @@ class BuildMixin:
         return recs
 
     def b_check_model(self):
+        if not a21_on(self):
+            return self._check_model()
+        mc = self.ws / "model_check.json"
+        prev = json.loads(mc.read_text(encoding="utf-8")) if mc.exists() else {}
+        fp_now = self._fingerprint()
+        key = self._check_inputs_key(fp_now)
+        if prev.get("input_fingerprint") == fp_now and getattr(self, "_checked_key", None) == key:
+            return json.dumps(dict(unchanged=True, passed=prev.get("passed"), failures=prev.get("failures", {}),
+                                   note="inputs unchanged since the last check_model (formatting ignored); stored result"),
+                              default=str)
+        mod = sys.modules.get(type(self).__module__)
+        deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
+        out = deadline(self._check_model, limit) if deadline and limit else self._check_model()   # own 900 s deadline
+        res = json.loads(out)
+        if res.get("passed"):
+            try:                               # A21: generic published parameters -> engineering-database candidates
+                import engineering_db
+                engineering_db.harvest(self.ws, self.ws.name, getattr(self, "reaction", ""))
+            except Exception as e:  # noqa: BLE001
+                self.log({"engineering_db_harvest_error": f"{type(e).__name__}: {e}"[:200]})
+        if res.get("passed") and self._chain_due():
+            chained = self._chain()          # A21: fixed follow-up steps without extra LLM turns
+            # chain results first, failure text bounded, so the runner's output cut never removes next_action
+            out = json.dumps(dict(chained=chained, **slim_for_agent(res, limit=AGENT_OUTPUT_LIMIT - len(
+                json.dumps(chained, default=str)) - 40)), default=str)
+        # set only once the whole call finished: a deadline inside the chain leaves the next call free to run again
+        self._checked_key = key
+        return out
+
+    def _chain_due(self):
+        return not getattr(self, "closeout", None) and (
+            self.stage in ("analysis", "feedback") or (self.ws / "analysis.json").exists())
+
+    # workspace files the fixed tools write; every other root .py/.json/.csv may be read by the model or the checks
+    HARNESS_FILES = frozenset((
+        "analysis.json", "atomic_check.json", "build_version.json", "candidates.csv", "capex_ledger.csv",
+        "check_history.json", "costs.csv", "critique.json", "design_opt.json", "energy_ledger.csv", "evidence_debt.json",
+        "idaes_check.json", "interface_check.json", "ledger.json", "model_check.json", "module_coverage.json",
+        "paper_weights.json", "report_fields.json", "report_numbers.json", "review_checks.json", "run_state.json",
+        "sensitivity.json", "stage_ledger.csv", "three_optima.json", "token_usage_extract.csv", "workflow_events.jsonl",
+        "trace.jsonl", "prices.json", "unitops.py", "physics_gate.py", "mkm_solver.py"))
+
+    def _check_inputs_key(self, fp):
+        """What a check_model result depends on beyond _fingerprint: the logged estimates and database values the source
+        check reads (estimates.json), record corrections and the selectivity basis (correct_record, declare_selectivity),
+        any other agent file the model may load (helper .py, data .json/.csv), the extracted records, the record card of
+        check_records, and whether the chain is due. Kept out of _fingerprint itself so a property lookup does not make
+        every other check stale; without it, check_model after estimate_constant or correct_record returned the stored
+        failure although the input had been fixed."""
+        h = hashlib.sha256(fp.encode())
+        root = [p for p in sorted(self.ws.glob("*")) if p.is_file() and p.suffix in (".py", ".json", ".jsonl", ".csv")
+                and p.name not in self.HARNESS_FILES]
+        for p in root + sorted((self.ws / "extracted").glob("*.json")):
+            h.update(p.name.encode())
+            h.update(a21.canonical_bytes(p.name, p.read_bytes()))
+        h.update(json.dumps([getattr(self, "card", None), self._chain_due()], default=str).encode())
+        return h.hexdigest()
+
+    def _chain(self):
+        log, key = [], {}
+        steps = [("run_analysis", self.b_run_analysis), ("run_sensitivity", self.b_run_sensitivity),
+                 ("assess_assumptions", self.b_assess_assumptions)]
+        if getattr(self, "atomic", False):
+            steps += [("check_atomic", self.b_check_atomic), ("run_three_optima", self.b_run_three_optima)]
+        mod = sys.modules.get(type(self).__module__)
+        deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
+        for name, fn in steps:
+            try:
+                # each chained step keeps its own deadline (as when the agent called it); check_model's outer deadline
+                # in the runner covers the whole chain
+                o = str(deadline(fn, limit) if deadline and limit else fn())
+                try:
+                    failed = a21._failed(json.loads(o), nested=False)
+                except ValueError:
+                    failed = False
+                if o.startswith(("refused", "ERROR", "NOT ")) or failed:
+                    # a failed step stops the chain and is returned in full: the next steps depend on it
+                    log.append(f"{name}: FAILED: " + (o if len(o) <= 3000 else o[:3000] + " ..."))
+                    break
+                log.append(f"{name}: ok")
+                self.log({"chained": name})
+            except Exception as e:  # noqa: BLE001
+                why = (f"timeout: {name} exceeded {limit} s while executing model.py/atomic.py; make them faster"
+                       if type(e).__name__ == "ToolTimeout" else f"{type(e).__name__}: {str(e)[:300]}")
+                log.append(f"{name}: FAILED: {why}")
+                break
+        an = json.loads((self.ws / "analysis.json").read_text(encoding="utf-8")) if (self.ws / "analysis.json").exists() else {}
+        debt = json.loads((self.ws / "evidence_debt.json").read_text(encoding="utf-8")) if (self.ws / "evidence_debt.json").exists() else {}
+        key = dict(reference_cost=(an.get("reference") or {}).get("cost"), cheapest=an.get("cheapest"),
+                   n_usable=an.get("n_usable"), open_debt=[x["item"] for x in debt.get("items", []) if x.get("status") == "open"])
+        failed = next((s.split(":", 1)[0] for s in log if ": FAILED: " in s), None)
+        nxt = (f"fix the failure of {failed} shown in steps (later steps were not run), then call it again" if failed else
+               "resolve the open debt items (resolve_debt)" if key["open_debt"] else
+               "request_critique" if not (self.ws / "critique.json").exists() else
+               "answer open critique issues" if a19.open_review(self.ws) else "fill_report fields, then finish")
+        return dict(steps=log, key_results=key, next_action=nxt, full_outputs="analysis.json, sensitivity.json, evidence_debt.json")
+
+    def _check_model(self):
         checks, ref = {}, None
         fp = self.ws / "flowsheet.json"
         flow_fail = check_flowsheet(fp)
         if not getattr(self, "flowsheet_ok_time", None):
             flow_fail.insert(0, "draw the flowsheet first: write flowsheet.json and pass submit_flowsheet")
-        elif fp.exists() and hashlib.sha256(fp.read_bytes()).hexdigest() != self.flowsheet_sha256:
+        elif fp.exists() and self._flow_hash(fp) != self.flowsheet_sha256:
             flow_fail.insert(0, "flowsheet changed: pass submit_flowsheet again")
         if flow_fail:
             res = dict(passed=False, failures={"flowsheet": flow_fail[:5]})
@@ -837,6 +1013,11 @@ class BuildMixin:
         if self.build_version >= "V3.3.1":
             write_ledgers(self.ws, ref)
         (self.ws / "model_check.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
+        if a20_on(self):                       # A20: program checks P1-P6 (review_checks.json); they do not fail the gate
+            try:
+                res["review_checks"] = a20.summary(a20.program_checks(self, ref, recs))
+            except Exception as e:  # noqa: BLE001
+                res["review_checks"] = f"program checks failed: {type(e).__name__}: {str(e)[:200]}"
         return json.dumps(slim_for_agent(res) if feedback_on(self) else res, default=str)
 
     # ---------------- analysis with the agent's model and the NCE metrics
@@ -889,6 +1070,10 @@ class BuildMixin:
                  cheapest=dict(paper=best.paper, catalyst=best.catalyst, T_C=round(best.T_K - 273.15), cost=float(best.cost)),
                  below_reference=int((df.cost < c_ref).sum()), ranking=rank,
                  attribution_share={k: round(v / tot, 3) for k, v in attr.items()}, cost_change_at_reference=el)
+        if a21_on(self):                       # A21: papers weighted by source when they disagree
+            w = a21.weight_by_paper(self.ws)
+            s["paper_weights"] = {p: w.get(p) for p in sorted(df.paper.unique())}
+            s["weighted_catalysts"] = a21.weighted_catalysts(df.to_dict("records"), w)[:15]
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
         return json.dumps(s, default=str)
 
@@ -921,15 +1106,17 @@ class BuildMixin:
 
     def _fingerprint(self):
         h = hashlib.sha256()
+        canon = a21_on(self)                   # A21: formatting-only changes keep the checks current
         for name in ("model.py", "basis.json", "sources.csv", "flowsheet.json", "atomic.py", "decisions.jsonl", "records.csv"):
             p = self.ws / name
             h.update(name.encode())
-            h.update(p.read_bytes() if p.exists() else b"missing")
+            data = p.read_bytes() if p.exists() else b"missing"
+            h.update(a21.canonical_bytes(name, data) if canon and p.exists() else data)
         if registry.enabled(self):
             for p in sorted((self.ws/'modules').glob('*')):
                 if p.is_file() and p.suffix in ('.py', '.json'):
                     h.update(p.name.encode())
-                    h.update(p.read_bytes())
+                    h.update(a21.canonical_bytes(p.name, p.read_bytes()) if canon else p.read_bytes())
         return h.hexdigest()
 
     def _parameters(self):
@@ -1070,6 +1257,8 @@ class BuildMixin:
         return json.loads(response.output_text), response.usage.input_tokens, response.usage.output_tokens
 
     def b_request_critique(self):
+        if a20_on(self):                       # A20: program issues + fixed checklist, graded by cost impact
+            return a20.request_critique(self)
         path = self.ws / "critique.json"
         doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"rounds": []}
         if len(doc["rounds"]) >= 2:
@@ -1104,7 +1293,7 @@ class BuildMixin:
 
     def b_respond_critique(self, id, action, note):
         out = self._record_response(id, action, note)
-        if a19_on(self) and action == "rejected" and not out.startswith("refused"):
+        if a19_on(self) and action == "rejected" and not out.startswith("refused") and self._recheck(id):
             return json.dumps(dict(answer=out, reviewer_check=self._check_rejections([id])))   # A19
         return out
 
@@ -1119,6 +1308,14 @@ class BuildMixin:
         issue["response"] = dict(action=action, note=note, time=datetime.now().isoformat())
         p.write_text(json.dumps(doc, indent=2), encoding="utf-8")
         return json.dumps(issue)
+
+    def _recheck(self, id):
+        """A20: only major issues get the reviewer rejection check (minor and record issues need an answer only)."""
+        if not (a20_on(self) and a20.is_a20_critique(self.ws)):
+            return True
+        doc = json.loads((self.ws / "critique.json").read_text(encoding="utf-8"))
+        issue = next((x for r in doc["rounds"] for x in r["issues"] if x["id"] == id), {})
+        return issue.get("severity") == "major"
 
     def _check_rejections(self, ids):
         checks = a19.check_rejections(self, ids)
@@ -1183,7 +1380,8 @@ class BuildMixin:
         for r in critique["rounds"]:
             if not r.get("completed"):
                 errors.append("incomplete critique round")
-            errors += ["unanswered major: " + x["id"] for x in r["issues"] if x["severity"] == "major" and not x.get("response")]
+            blocking = a20.BLOCKING if (a20_on(self) and critique.get("amendment") == a20.A20) else ("major",)
+            errors += [f"unanswered {x['severity']}: " + x["id"] for x in r["issues"] if x["severity"] in blocking and not x.get("response")]
         if getattr(self, "atomic", False):
             for name in ("atomic_check.json", "three_optima.json"):
                 p = self.ws / name

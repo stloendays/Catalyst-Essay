@@ -215,7 +215,7 @@ def unresolved(h):
     crit = _json(h.ws / "critique.json") or {}
     for r in crit.get("rounds", []):
         for i in r.get("issues", []):
-            if i.get("severity") == "major" and "response" not in i:
+            if i.get("severity") in (("major", "minor") if crit.get("amendment") == "A20" else ("major",)) and "response" not in i:
                 out.append(f"critique {i.get('id')} unanswered: {i.get('issue', '')}"[:240])
     seen = " ".join(out)
     for e in _finish_errors(h):

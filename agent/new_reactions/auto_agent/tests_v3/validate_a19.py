@@ -518,7 +518,7 @@ def t7_wiring():
               'self.closeout_brief}]', "a19.start_closeout(self, reason)", "a19.closeout_over(self)", "a19.final_close(self)"):
         assert s in src, s
     assert all({"fill_report", "declare_selectivity"} <= lean_chem.stage_allowed(s, hybrid=True) for s in bm.STAGES)
-    assert bm.FEEDBACK_AMENDMENT == "A19" and bm.a19_on(Stub(Path(tempfile.mkdtemp()) / "w"))
+    assert bm.FEEDBACK_AMENDMENT >= "A19" and bm.a19_on(Stub(Path(tempfile.mkdtemp()) / "w"))
     text = (a19.PROMPT + json.dumps(a19.A19_TOOLS) + json.dumps(a19.FIELDS)).lower()
     for word in ("ammonia", "nh3", "methan", "propane", "propylene", "co2", "ruthenium", " ru ", "nickel", " ni ",
                  "platinum", "methanol", "haber", "oleflex"):

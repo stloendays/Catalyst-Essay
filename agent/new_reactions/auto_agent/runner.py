@@ -120,6 +120,7 @@ import feedback  # noqa: E402
 import a18_state  # noqa: E402
 import a19  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
+NUS_FETCH_TIMEOUT_S = 900
 
 
 class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
@@ -185,6 +186,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         if self.build and a18_on(self):          # A18: why the run ended
             led["stop_reason"] = getattr(self, "stop_reason", None)
             led["feedback_usd"] = round(a18_state.feedback_usd(self, usd_of), 2)
+        if getattr(self, "holdout_named", None):
+            led["holdout_named"] = self.holdout_named      # A21: refused calls that named a held-out source
         (self.ws / "ledger.json").write_text(json.dumps(led, indent=1), encoding="utf-8")
 
     def path(self, p):
@@ -194,8 +197,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         return q
 
     # ------------------------------------------------------------ LLM
-    def respond(self, items, instructions, tools, effort="medium", schema=None):
-        kw = dict(model=self.model, instructions=instructions, input=items, store=False, stream=True,
+    def respond(self, items, instructions, tools, effort="medium", schema=None, model=None):
+        kw = dict(model=model or self.model, instructions=instructions, input=items, store=False, stream=True,
                   reasoning={"effort": effort})
         if tools:
             kw["tools"] = tools
@@ -254,13 +257,16 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     raise
         if data is None:
             return self._search_crossref(query, title_terms, n, from_year)
+        import a21
         out = []
         for w in data["results"]:
             ab = w.get("abstract_inverted_index") or {}
             abstract = " ".join(x for _, x in sorted((p, k) for k, ps in ab.items() for p in ps))[:350]
             loc = w.get("best_oa_location") or {}
+            # A21: venue is the journal of publication (primary location), not the repository holding the open copy
+            pub = ((w.get("primary_location") or {}).get("source") or {}) if a21.a21_on(self) else {}
             out.append(dict(doi=(w.get("doi") or "").replace("https://doi.org/", ""), year=w.get("publication_year"),
-                            title=w.get("title"), venue=(loc.get("source") or {}).get("display_name"),
+                            title=w.get("title"), venue=pub.get("display_name") or (loc.get("source") or {}).get("display_name"),
                             cites=w.get("cited_by_count"), has_pdf=bool(loc.get("pdf_url")), abstract=abstract))
         return json.dumps(drop_holdout(getattr(self, "holdout", None), out), ensure_ascii=False)
 
@@ -293,6 +299,18 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             return dict(doi=doi, status="not in OpenAlex")
         urls = list(dict.fromkeys(l.get("pdf_url") for l in [w.get("best_oa_location") or {}] + (w.get("locations") or [])
                                   if l and l.get("pdf_url")))
+        from build_mode import a20_on
+        if a20_on(self):                       # A20: Europe PMC copy of papers deposited in PMC
+            try:
+                q = urllib.parse.quote(f'DOI:"{doi}"')
+                e = json.load(urllib.request.urlopen(urllib.request.Request(
+                    f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={q}&format=json&resultType=lite",
+                    headers={"User-Agent": "catalyst-essay-agent"}), timeout=30))
+                for hit in (e.get("resultList") or {}).get("result") or []:
+                    if hit.get("pmcid") and (hit.get("doi") or "").lower() == doi.lower():
+                        urls.append(f"https://europepmc.org/articles/{hit['pmcid']}?pdf=render")
+            except Exception:  # noqa: BLE001
+                pass
         title_words = re.findall(r"[a-z]{5,}", (w.get("title") or "").lower())[:6]
         for u in urls:
             try:
@@ -321,6 +339,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         """A15: the shared paper library is checked first (no download for a DOI it holds); open-access downloads run in
         parallel threads (ch4_v36_t14 spent 1117 s downloading one DOI after another); new checked PDFs join the library."""
         import paper_library
+        from build_mode import a20_on
+        a20 = a20_on(self)
         res, failed, todo = {}, [], []
         for doi in dois:
             dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
@@ -328,6 +348,19 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 res[doi] = dict(doi=doi, status="ok", file=dst.name)
             elif paper_library.get_pdf(doi, dst):
                 res[doi] = dict(doi=doi, status="ok", file=dst.name, route="paper library")
+            elif a20 and (pub := paper_library.user_download_publisher(doi)):
+                # A20 (user 2026-11-26): no automated download from publishers with a bot check; a copy already on
+                # this machine is used, otherwise the DOI is listed for the user and the agent chooses another paper
+                title = self._title(doi)
+                if paper_library.find_local(doi, title) and paper_library.get_pdf(doi, dst):
+                    res[doi] = dict(doi=doi, status="ok", file=dst.name, route="local copy")
+                else:
+                    paper_library.want(doi, title, self.ws.name, pub)
+                    res[doi] = dict(doi=doi, status="user_download", publisher=pub,
+                                    note=f"{pub} blocks automated downloads; listed for the user (not available in "
+                                         "this run): choose another paper")
+            elif a20 and paper_library.find_local(doi, self._title(doi)) and paper_library.get_pdf(doi, dst):
+                res[doi] = dict(doi=doi, status="ok", file=dst.name, route="local copy")
             else:
                 todo.append(doi)
         from concurrent.futures import ThreadPoolExecutor
@@ -348,8 +381,18 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 time.sleep(5)
             NUS_LOCK.write_text(str(os.getpid()))
             try:
-                subprocess.run(["cmd", "/c", NUS_FETCH, "fetch", "-f", str(lst), "-o", str(self.ws / "pdf"), "--headless"],
-                               capture_output=True, timeout=900)
+                # nh3dec_a19_r1: subprocess.run(capture_output, timeout) ended only the cmd wrapper on Windows; nus-fetch
+                # kept the pipes open and the run waited 23 min. The output now goes to a file and the whole process
+                # tree is ended at the deadline.
+                with open(self.ws / "pdf" / "_nus_fetch.log", "ab") as log:
+                    proc = subprocess.Popen(["cmd", "/c", NUS_FETCH, "fetch", "-f", str(lst), "-o", str(self.ws / "pdf"),
+                                             "--headless"], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                    try:
+                        proc.wait(timeout=NUS_FETCH_TIMEOUT_S)
+                    except subprocess.TimeoutExpired:
+                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
+                        proc.wait(timeout=60)
             finally:
                 NUS_LOCK.unlink(missing_ok=True)
             man = self.ws / "pdf" / "manifest.csv"
@@ -369,6 +412,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 else:
                     res.append(dict(doi=doi, status="failed", note=(r or {}).get("note", "")[:80] if r else "no PDF"))
         return json.dumps(res)
+
+    def _title(self, doi):
+        try:
+            w = json.load(urllib.request.urlopen(urllib.request.Request("https://api.openalex.org/works/doi:" + doi,
+                          headers={"User-Agent": "catalyst-essay-agent"}), timeout=30))
+            return w.get("title") or ""
+        except Exception:  # noqa: BLE001
+            return ""
 
     def t_ocr_papers(self):
         """A15: a PDF whose bytes were parsed before by the same OCR script and settings gets the cached parse from the
@@ -525,6 +576,20 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             if a19_on(self):                       # A19: review before convergence, report template, close-out
                 tools = tools + a19.A19_TOOLS
                 instructions += a19.PROMPT
+            from build_mode import a20_on
+            if a20_on(self):                       # A20: fixed review, grading by cost impact
+                import a20
+                tools = tools + [a20.ESTIMATE_TOOL]
+                instructions += a20.PROMPT
+            from build_mode import a21_on
+            if a21_on(self):                       # A21: deterministic first
+                import a21
+                import engineering_db              # A21: verified generic engineering data (query_knowledge)
+                instructions += a21.PROMPT + engineering_db.PROMPT
+                tools = tools + [engineering_db.TOOL]
+                if getattr(self, "atomic", False):
+                    import dft_db                  # A21: open DFT databases for the atomic layer
+                    tools = tools + [dft_db.TOOL]
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -601,7 +666,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif o.type == "message":
                     self.log({"turn": turn, "message": text[:1500]})
                     hit = holdout_hit(getattr(self, "holdout", None), text)
-                    if self.build and hit:
+                    if self.build and hit and named_only(self):
+                        self.holdout_named.append(dict(turn=turn, where="message"))   # nothing was opened: record, go on
+                        self.log({"turn": turn, "holdout_named": hit, "where": "message"})
+                    elif self.build and hit:
                         self.log({"turn": turn, "holdout_hit": hit, "where": "message"})
                         self.stop_reason = "held-out source reached"
                         self.write_ledger("invalid: holdout leak")
@@ -616,9 +684,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                         self.write_ledger("invalid: holdout leak")
                         print(f"stopped: web search reached a held-out source ({hit})")
                         return
+            refused = {}
             for c in calls:
                 hit = holdout_hit(getattr(self, "holdout", None), c.arguments) if self.build else None
-                if hit:
+                if hit and named_only(self):
+                    refused[c.call_id] = hit       # A21: refuse this call unexecuted; the run stays valid
+                    self.holdout_named.append(dict(turn=turn, where=f"tool {c.name} arguments"))
+                    self.log({"turn": turn, "holdout_named": hit, "where": f"tool {c.name} arguments", "refused": True})
+                elif hit:
                     self.log({"turn": turn, "holdout_hit": hit, "where": f"tool {c.name} arguments"})
                     self.stop_reason = "held-out source reached"
                     self.write_ledger("invalid: holdout leak")
@@ -630,16 +703,28 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             for c in calls:
                 self._call_id = c.call_id
                 args = json.loads(c.arguments or "{}")
+                import a21
+                if self.build and c.call_id not in refused and a21.a21_on(self):
+                    a21.auto_stage(self, c.name)          # A21: literature stage follows the tool, no set_stage turn
                 t, w0 = time.time(), llm_route.waited_s()
                 allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
                            if self.build and lean_chem.enabled(self) else None)
+                if allowed is not None and a21.a21_on(self):
+                    # A21: the read-only module catalog goes with plan_workflow, whose errors point to it (A20/A21
+                    # development builds called list_modules or describe_module in literature and parameter stages 12
+                    # times and were refused each time)
+                    allowed = set(allowed) | {"list_modules", "describe_module", "query_knowledge"}
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                 if self.build and getattr(self, "closeout", None):
                     write_only, _ = a19.closeout_write_only(self)
                     if write_only:
                         allowed = write_only                              # A19: last close-out turns for the report
-                if allowed is not None and c.name not in allowed:
+                if c.call_id in refused:
+                    out_s = (f"REFUSED (not executed): the arguments of {c.name} name a source that is withheld from "
+                             "this build for the evaluation. It may not be searched, opened, downloaded or cited, and its "
+                             "numbers may not be used from memory. Continue with other sources.")
+                elif allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")
                 elif c.name == "finish" and self.build and finish_errors(self):
@@ -660,6 +745,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif c.name == "update_plan":
                     out_s = sg.update_plan(self, **args)
                 else:
+                    # A21: check_model may chain up to five timed steps, each with its own deadline inside
+                    chain_x = 6 if (c.name == "check_model" and self.build and a21.a21_on(self)) else 1
                     try:
                         prefix = ("b_" if self.build and hasattr(self, "b_" + c.name) else
                                   "l_" if self.lean and hasattr(self, "l_" + c.name) else
@@ -667,12 +754,12 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                         sealed = seal_snapshot(self.ws) if (self.build and c.name in AGENT_WRITERS) else None
                         try:
                             out_s = run_with_deadline(lambda: getattr(self, prefix + c.name)(**args),
-                                                      TOOL_TIMEOUT_S if (self.build and c.name in TIMED_TOOLS) else None)
+                                                      TOOL_TIMEOUT_S * chain_x if (self.build and c.name in TIMED_TOOLS) else None)
                         finally:
                             restored = seal_restore(self.ws, sealed) if sealed is not None else ''
                         out_s += restored
                     except ToolTimeout:
-                        out_s = (f"ERROR timeout: {c.name} exceeded {TOOL_TIMEOUT_S} s while executing your model.py/atomic.py; "
+                        out_s = (f"ERROR timeout: {c.name} exceeded {TOOL_TIMEOUT_S * chain_x} s while executing your model.py/atomic.py; "
                                  "make them faster (vectorise, cache solutions, fewer grid points or solver iterations) and call it again")
                     except Exception as e:  # noqa: BLE001
                         out_s = f"ERROR {type(e).__name__}: {str(e)[:500]}"
@@ -682,6 +769,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                             key = TOOL_HINTS.get(c.name)
                             if key:
                                 out_s += chr(10) + "required format: " + json.dumps(feedback.CHECK_HINTS[key], ensure_ascii=False)
+                if self.build and a21.a21_on(self):              # A21: compact output, full text in tool_outputs/
+                    out_s = a21.compact(self, c.name, out_s, turn)
                 dt = time.time() - t - (llm_route.waited_s() - w0)       # A16: without quota waits
                 self.tool_time[c.name] = self.tool_time.get(c.name, 0) + dt
                 if len(out_s) > MAX_OUT:
@@ -755,6 +844,18 @@ def _norm(text):
     return re.sub(r"[^0-9a-z\u00c0-\u024f]+", "", (text or "").lower().replace("&", "and"))
 
 
+def named_only(run):
+    """A21 (user 2026-11-27): when the agent itself writes a held-out name or DOI into a tool argument or a message,
+    nothing from the held-out source has reached it, so the call is refused unexecuted and the build goes on; the event is
+    counted in holdout_named. Up to A20 this stopped the build as invalid: ch4_a21_d1 (query naming STORE&GO, turn 45)
+    and pdh_a21_d1 (query naming the plant operator, turn 36) were lost this way, as were five earlier ch4 builds. A
+    search whose results touch a held-out source is still withheld (A15), and a hosted search action still stops."""
+    import a21
+    if not hasattr(run, "holdout_named"):
+        run.holdout_named = []
+    return a21.a21_on(run)
+
+
 def holdout_hit(holdout, text):
     """First held-out DOI, URL fragment or keyword set in text, else None; matched on the raw lower-case text and on the
     normalised text. Checked on web-search actions, agent messages and every tool-call argument, so a held-out DOI the
@@ -782,7 +883,10 @@ def drop_holdout(holdout, results):
 # Outputs that only the fixed tools write (gate results). An agent edit through write_file/run_python is reverted, so a gate
 # result cannot be forged (nh3dec_b6 turn 206, 2026-11-13: the agent wrote its own empty evidence_debt.json).
 SEALED_OUTPUTS = ("registry.py", "interfaces.py", "workflow.py", "interface_check.json", "module_coverage.json", "workflow_events.jsonl", "design_opt.json", "model_check.json", "evidence_debt.json", "critique.json", "sensitivity.json", "analysis.json",
-                  "atomic_check.json", "three_optima.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "prices.json")
+                  "atomic_check.json", "three_optima.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "prices.json",
+                  # A21: the harness-computed paper weights and the logged estimates/database values the source check
+                  # trusts are written only by fixed tools
+                  "paper_weights.json", "estimates.json")
 AGENT_WRITERS = {"write_file", "run_python", "replace_function"}   # A17: replace_function writes files too
 
 

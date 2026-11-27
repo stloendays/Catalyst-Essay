@@ -79,8 +79,9 @@ def slug(s):
 
 # ------------------------------------------------------------------ extraction
 def extract(ws, client_factory, model, reaction, key, product, cofeed, scope, stems=None, workers=6,
-            usage_csv=None, effort="medium"):
-    """Extract every ocr/<stem>.md of the workspace not yet in extracted/ (or the given stems), in parallel."""
+            usage_csv=None, effort="medium", text_fn=None):
+    """Extract every ocr/<stem>.md of the workspace not yet in extracted/ (or the given stems), in parallel. text_fn, when
+    given, maps the parse text to the text sent (A21: md_trim drops the reference list and back matter)."""
     ocr = Path(ws) / "ocr"
     out = Path(ws) / "extracted"
     out.mkdir(exist_ok=True)
@@ -90,7 +91,8 @@ def extract(ws, client_factory, model, reaction, key, product, cofeed, scope, st
     def one(md):
         figs = json.loads((md.parent / (md.stem + "_figs.json")).read_text(encoding="utf-8"))
         chosen = [f for f in figs if f["caption"] and any(w in f["caption"].lower() for w in PERF)][:8]
-        content = [{"type": "input_text", "text": md.read_text(encoding="utf-8")}]
+        text = md.read_text(encoding="utf-8")
+        content = [{"type": "input_text", "text": text_fn(text) if text_fn else text}]
         for f in chosen:
             p = md.parent / (md.stem + "_figs") / f["file"]
             if p.exists():

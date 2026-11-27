@@ -200,9 +200,12 @@ def cooling_utility(duty_GJ_per_t, T_process_out_K, medium="auto", T_ambient_K=2
     else:
         raise ValueError("medium must be cooling_water, air, refrigeration or auto")
     purchased = elec / primary_efficiency if primary_efficiency else elec
+    # the ambient and approach used here travel with the unit, so the physics gate judges the medium on the same basis
+    # (pdh_a21_d2, 2026-11-27: ambient 308.15 K; outlets of 313-318 K were refused as cooling water here and as
+    # refrigeration by the gate, which assumed 298.15 K; four check rounds were lost)
     return dict(service="cooling", cooling_medium=medium, cooling_duty_GJ_per_t=duty_GJ_per_t, electricity_GJ_per_t=elec,
                 cop=duty_GJ_per_t / elec if elec > 0 else math.inf, T_process_out_K=T_process_out_K,
-                purchased_energy_GJ_per_t=purchased)
+                T_ambient_K=T_ambient_K, approach_K=approach_K, purchased_energy_GJ_per_t=purchased)
 
 
 def separator_energy(P_in_bar, outlets, T_K=313.15, eta_isentropic=0.75, primary_efficiency=None):

@@ -86,14 +86,49 @@ def lookup_api(name: str, root: Path = HERE, libraries=LIBRARIES) -> str:
     return f"no library function {name!r}" + (f"; did you mean {', '.join(near)}?" if near else "; lookup_api('') lists all")
 
 
+ELEMENT_NAMES = {
+    "hydrogen": "H", "lithium": "Li", "boron": "B", "carbon": "C", "nitrogen": "N", "oxygen": "O", "sodium": "Na",
+    "magnesium": "Mg", "aluminium": "Al", "aluminum": "Al", "silicon": "Si", "phosphorus": "P", "sulfur": "S",
+    "potassium": "K", "calcium": "Ca", "scandium": "Sc", "titanium": "Ti", "vanadium": "V", "chromium": "Cr",
+    "manganese": "Mn", "iron": "Fe", "cobalt": "Co", "nickel": "Ni", "copper": "Cu", "zinc": "Zn", "gallium": "Ga",
+    "germanium": "Ge", "rubidium": "Rb", "strontium": "Sr", "yttrium": "Y", "zirconium": "Zr", "niobium": "Nb",
+    "molybdenum": "Mo", "ruthenium": "Ru", "rhodium": "Rh", "palladium": "Pd", "silver": "Ag", "cadmium": "Cd",
+    "indium": "In", "tin": "Sn", "antimony": "Sb", "caesium": "Cs", "cesium": "Cs", "barium": "Ba", "lanthanum": "La",
+    "cerium": "Ce", "praseodymium": "Pr", "neodymium": "Nd", "hafnium": "Hf", "tantalum": "Ta", "tungsten": "W",
+    "rhenium": "Re", "osmium": "Os", "iridium": "Ir", "platinum": "Pt", "gold": "Au", "mercury": "Hg",
+    "thallium": "Tl", "lead": "Pb", "bismuth": "Bi"}
+
+
 def lookup_price(item: str, prices_path: Path) -> str:
+    """Price rows for an item. Matching is case-insensitive on the table keys ('metal_co' and 'metal_Co' are the same
+    item), and an element name or symbol ('cobalt', 'Co', 'metal cobalt') maps to metal_<symbol>. A near spelling is
+    only suggested, never returned with a value: the earlier lower-case-only match sent 'metal_Co' through difflib to
+    metal_Sc and 'alumina' to ammonia (A20/A21 development builds, 2026-11-26)."""
     table = json.loads(Path(prices_path).read_text(encoding="utf-8"))["prices"]
-    q = (item or "").strip().lower().replace(" ", "_")
     keys = list(table)
-    hits = [q] if q in table else [k for k in keys if q and (q in k or k in q)]
-    hits = hits or difflib.get_close_matches(q, keys, n=4, cutoff=.5)
+    low = {k.lower(): k for k in keys}
+    raw = (item or "").strip()
+    q = re.sub(r"[\s\-]+", "_", raw.lower())
+    prefixed = bool(re.match(r"^(metal|price)[_.]", q))
+    bare = re.sub(r"^(metal|price)[_.]", "", q)
+    raw_bare = re.sub(r"^(metal|price)[_.\s]+", "", raw, flags=re.I)
+    symbols = set(ELEMENT_NAMES.values())
+    # an element name in any case; a bare symbol only in its own case ('Co' is cobalt, 'CO' is carbon monoxide), or
+    # in any case after a metal_ prefix
+    symbol = (ELEMENT_NAMES.get(bare) or (raw_bare if raw_bare in symbols else None)
+              or (next((s for s in symbols if s.lower() == bare), None) if prefixed else None))
+    if q in low:
+        hits = [low[q]]
+    elif symbol and f"metal_{symbol}".lower() in low:
+        hits = [low[f"metal_{symbol}".lower()]]
+    elif symbol or bare in ELEMENT_NAMES:
+        hits = []                   # an element without a metal price: no substring guess ('carbon' is not CO2)
+    else:
+        hits = [k for k in keys if len(q) >= 4 and q in k.lower()]
     if not hits:
-        return f"no price item {item!r}; items: {', '.join(keys)}"
+        near = difflib.get_close_matches(q, list(low), n=4, cutoff=.6)
+        return (f"no price item {item!r}" + (f"; did you mean {', '.join(low[n] for n in near)}?" if near else "")
+                + f"; items: {', '.join(keys)}")
     out = []
     for k in hits[:4]:
         t = table[k]
