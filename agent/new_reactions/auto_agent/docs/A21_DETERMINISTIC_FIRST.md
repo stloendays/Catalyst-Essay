@@ -51,6 +51,18 @@ run_analysis、run_sensitivity、assess_assumptions、check_atomic、run_three_o
 
 Catalysis-Hub（吸附能、反应能）的接口已迁到 `api-catalysis-hub.slac.stanford.edu`，现在要 API key（需注册），所以不接；设置环境变量 `CATHUB_API_KEY` 后可再接入。OQMD 接口 11-26 返回 502。
 
+## 6 开发运行发现的问题和修复（2026-11-27）
+
+ch4_a21_d1、pdh_a21_d1 分别在第 45、36 轮因"留出数据泄露"作废：智能体凭记忆在 web_search 的查询里写出了留出来源的名字，搜索并没有执行。此前 ch4 已有 5 次同样作废（v34_t4、t8，v36_t10、t13、t15）。
+
+| 问题 | 修复 |
+|---|---|
+| 智能体在工具参数或文字里写出留出来源名，整轮作废 | A21 起：该调用拒绝、不执行，返回"此来源对本次建模不可用，不能搜索、打开、下载、引用，也不能凭记忆使用它的数值"，运行继续；事件记入 ledger.json 的 `holdout_named`。搜索结果碰到留出来源仍整条隐去（A15 不变）；A20 及以前照旧作废 |
+| lookup_price 把查询转小写后找不到 `metal_Co` 这类键，再用模糊匹配返回别的条目（metal_Co→metal_Sc，alumina→ammonia，metal_Ga→metal_Ta；A20 pdh 29 次查价错 16 次） | 键不区分大小写；元素名和符号（cobalt、Co）对应 metal_<符号>；近似拼写只提示，不返回数值。核对 A19/A20 四次运行：模型里的金属价格都直接读价格表，0 处不一致，结果不受影响，只多花了轮次 |
+| list_modules、describe_module 只在建模阶段可用，但 plan_workflow 每个阶段都可调用、报错时又让智能体去查 list_modules（A20/A21 四次运行共被拒 12 次） | 只读的模块目录和 plan_workflow 一样，每个阶段都能查 |
+
+测试：tests_v3/validate_price_lookup.py 15/15，tests_v3/validate_holdout_named.py（A21 拒绝并继续、A20 照旧作废）通过，V3.6 验收 21/21。
+
 ## 验证
 
 validate_a21 7/7；V3.6 验收 19/19。开发运行：ch4、pdh 各一次 A21，和 A20 开发运行（ch4_a20_d1、pdh_a20_d1）比较总花费、反馈阶段 token、轮数、model_check 和审查问题。

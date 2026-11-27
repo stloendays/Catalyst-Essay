@@ -186,6 +186,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         if self.build and a18_on(self):          # A18: why the run ended
             led["stop_reason"] = getattr(self, "stop_reason", None)
             led["feedback_usd"] = round(a18_state.feedback_usd(self, usd_of), 2)
+        if getattr(self, "holdout_named", None):
+            led["holdout_named"] = self.holdout_named      # A21: refused calls that named a held-out source
         (self.ws / "ledger.json").write_text(json.dumps(led, indent=1), encoding="utf-8")
 
     def path(self, p):
@@ -659,7 +661,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif o.type == "message":
                     self.log({"turn": turn, "message": text[:1500]})
                     hit = holdout_hit(getattr(self, "holdout", None), text)
-                    if self.build and hit:
+                    if self.build and hit and named_only(self):
+                        self.holdout_named.append(dict(turn=turn, where="message"))   # nothing was opened: record, go on
+                        self.log({"turn": turn, "holdout_named": hit, "where": "message"})
+                    elif self.build and hit:
                         self.log({"turn": turn, "holdout_hit": hit, "where": "message"})
                         self.stop_reason = "held-out source reached"
                         self.write_ledger("invalid: holdout leak")
@@ -674,9 +679,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                         self.write_ledger("invalid: holdout leak")
                         print(f"stopped: web search reached a held-out source ({hit})")
                         return
+            refused = {}
             for c in calls:
                 hit = holdout_hit(getattr(self, "holdout", None), c.arguments) if self.build else None
-                if hit:
+                if hit and named_only(self):
+                    refused[c.call_id] = hit       # A21: refuse this call unexecuted; the run stays valid
+                    self.holdout_named.append(dict(turn=turn, where=f"tool {c.name} arguments"))
+                    self.log({"turn": turn, "holdout_named": hit, "where": f"tool {c.name} arguments", "refused": True})
+                elif hit:
                     self.log({"turn": turn, "holdout_hit": hit, "where": f"tool {c.name} arguments"})
                     self.stop_reason = "held-out source reached"
                     self.write_ledger("invalid: holdout leak")
@@ -697,7 +707,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     write_only, _ = a19.closeout_write_only(self)
                     if write_only:
                         allowed = write_only                              # A19: last close-out turns for the report
-                if allowed is not None and c.name not in allowed:
+                if c.call_id in refused:
+                    out_s = (f"REFUSED (not executed): the arguments of {c.name} name a source that is withheld from "
+                             "this build for the evaluation. It may not be searched, opened, downloaded or cited, and its "
+                             "numbers may not be used from memory. Continue with other sources.")
+                elif allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")
                 elif c.name == "finish" and self.build and finish_errors(self):
@@ -814,6 +828,17 @@ def _norm(text):
     """Lower case, '&' read as 'and', everything but letters and digits dropped: 'STORE&GO', 'Store & Go' and
     'storeandgo' all become 'storeandgo' (ch4_v34_t4/t5, 2026-11-15, reached the held-out report through 'STORE&GO')."""
     return re.sub(r"[^0-9a-z\u00c0-\u024f]+", "", (text or "").lower().replace("&", "and"))
+
+
+def named_only(run):
+    """A21 (user 2026-11-27): when the agent itself writes a held-out name or DOI into a tool argument or a message,
+    nothing from the held-out source has reached it, so the call is refused unexecuted and the build goes on; the event is
+    counted in holdout_named. Up to A20 this stopped the build as invalid: ch4_a21_d1 (query naming STORE&GO, turn 45)
+    and pdh_a21_d1 (query naming the plant operator, turn 36) were lost this way, as were five earlier ch4 builds. A
+    search whose results touch a held-out source is still withheld (A15), and a hosted search action still stops."""
+    if not hasattr(run, "holdout_named"):
+        run.holdout_named = []
+    return getattr(run, "amendment", "") >= "A21"
 
 
 def holdout_hit(holdout, text):

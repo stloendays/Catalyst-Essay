@@ -189,9 +189,11 @@ def stage_allowed(stage, hybrid=False):
     if hybrid and stage in IDAES_STAGES:
         allowed.add('idaes_check')
     if hybrid:
-        allowed |= {'plan_workflow', 'revise_workflow'} | A17_ALWAYS | A19_ALWAYS
+        # the read-only module catalog goes with plan_workflow, whose errors point to it (A20/A21 development builds
+        # called list_modules in search, mechanism_kinetics and parameters five times and were refused each time)
+        allowed |= {'plan_workflow', 'revise_workflow', 'list_modules', 'describe_module'} | A17_ALWAYS | A19_ALWAYS
         if stage in ('model_code', 'model_checks', 'atomic_model', 'feedback', 'reactor_flowsheet', 'analysis'):
-            allowed |= {'list_modules', 'describe_module', 'validate_module', 'optimize_design'}
+            allowed |= {'validate_module', 'optimize_design'}
     if stage in ('search', 'screening', 'download_ocr', 'extraction'):
         allowed |= LITERATURE | {'web_search'}
     elif stage in ('mechanism_kinetics', 'parameters'):
