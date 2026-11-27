@@ -1102,12 +1102,12 @@ class BuildMixin:
                 s["a22_metrics"] = mt
                 pd.DataFrame(table).to_csv(self.ws / "a22_catalysts.csv", index=False)
                 parts = lambda row: {k[5:]: float(v) for k, v in row.items() if k.startswith("part_")}   # noqa: E731
-                pick = lambda t: df[(df.paper == t["paper"]) & (df.catalyst == t["catalyst"])].sort_values("cost").iloc[0]   # noqa: E731
+                pick = lambda t: df[(df.paper == t["paper"]) & (df.idx == t["idx"])].iloc[0]   # noqa: E731
                 best_p = parts(pick(table[0]).to_dict()) if table else None
                 med_p = parts(pick(table[len(table) // 2]).to_dict()) if table else None
-                ideal_p = a22.ideal_plant(m, ref)
+                ideal_p = a22.ideal_plant(m, ref, a22.ideal_candidates(m, df))
                 s["a22_metrics"]["figures"] = a22_metrics.figures(self.ws, ref, s["a22_ranking"], table,
-                                                                 (ideal_p or {}).get("parts"), med_p, best_p)
+                                                                 (ideal_p or {}).get("parts"), med_p, best_p, metrics=mt)
             except Exception as e:  # noqa: BLE001
                 s["a22_metrics_error"] = f"{type(e).__name__}: {str(e)[:300]}"
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")

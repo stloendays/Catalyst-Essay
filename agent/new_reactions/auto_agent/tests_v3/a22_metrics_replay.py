@@ -42,9 +42,9 @@ def main(src, out):
     mt, table = a22_metrics.analyse(m, df, ref, recs, rk)
     pd.DataFrame(table).to_csv(out / "a22_catalysts.csv", index=False)
     parts = lambda row: {k[5:]: float(v) for k, v in row.items() if k.startswith("part_")}   # noqa: E731
-    pick = lambda t: df[(df.paper == t["paper"]) & (df.catalyst == t["catalyst"])].sort_values("cost").iloc[0]   # noqa: E731
-    mt["figures"] = a22_metrics.figures(out, ref, rk, table, (a22.ideal_plant(m, ref) or {}).get("parts"),
-                                        parts(pick(table[len(table) // 2]).to_dict()), parts(pick(table[0]).to_dict()))
+    pick = lambda t: df[(df.paper == t["paper"]) & (df.idx == t["idx"])].iloc[0]   # noqa: E731
+    mt["figures"] = a22_metrics.figures(out, ref, rk, table, (a22.ideal_plant(m, ref, a22.ideal_candidates(m, df)) or {}).get("parts"),
+                                        parts(pick(table[len(table) // 2]).to_dict()), parts(pick(table[0]).to_dict()), metrics=mt)
     an = json.loads((out / "analysis.json").read_text(encoding="utf-8")) if (out / "analysis.json").exists() else {}
     an.update(a22_ranking=rk, a22_metrics=mt)
     (out / "analysis.json").write_text(json.dumps(an, indent=1, default=str), encoding="utf-8")

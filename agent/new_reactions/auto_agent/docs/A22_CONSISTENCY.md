@@ -91,3 +91,16 @@ plant by cost part, credits hatched left of zero, net totals; catalyst-dependent
 laboratory top 10 land). Replays: `work/a22_upgrade/metrics_replay/<run>/`.
 
 validate_a22 13/13, acceptance 23/23.
+
+**Figures in the paper's visual system** (user 2026-11-27: "参考咱们之前论文里面做的好看的图的代码（我改过的）").
+`figstyle/style.py` and `figstyle/tweak.py` are unchanged copies of `wt-sup20/figures/composite/` (the NCE manuscript
+figures with the author's FigureTweak edits): 183 mm pages, Arial, full 0.6 pt frames, ticks in, Fe-green / Ru-blue
+palette with one red element per panel, no text backgrounds, bold legends, 0.6 pt marker outlines, rings around the
+highlighted point; `Page.save` writes svg/pdf/png (600 dpi) and the FigureTweak keys, so a run's figures can be adjusted
+in the editor. `a22_figures.py`: cost figure a stacked parts (credits hatched left of zero), b counterfactual waterfall in
+the layout of Fig. 2e (fields outside the four groups shown as their own row so the parts add up), c variance attribution
+as a lollipop like Fig. 2g; ranking figure a laboratory rate vs catalyst-dependent cost like ED Fig. 5 (industrial best
+ringed red, laboratory best ringed blue, named in the key), b industrial rank of the laboratory top 10.
+The ideal-catalyst plant is the lowest of the ideal versions of the reference and the 20 cheapest records, so it is a
+floor; a catalyst already at the floor has a catalyst-dependent cost of 0 (methanation: the cheapest Ni catalyst has
+S = 1 and its activity does not move the equilibrium-limited plant).

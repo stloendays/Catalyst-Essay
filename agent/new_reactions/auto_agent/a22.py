@@ -43,6 +43,7 @@ DT_PROBE_K = 20.0
 MAX_SPREAD_CALLS = 400  # plant_cost calls of the spread check (check_model time)
 TIE_REL = 0.01          # (A22 first version, kept for the record) leading group on the total plant cost
 TIE_DEP_REL = 0.10      # leading group: catalyst-dependent cost within 10 % of the best catalyst's
+DEP_FLOOR = 1e-6       # numerical tolerance of the catalyst-dependent cost, as a fraction of the ideal-catalyst plant
 IDEAL_R = 1e4           # the catalyst-independent plant: the reference catalyst with 1e4 x activity, S = 1, no decay
 OPT_REL = 0.01          # reference within 1 % of the design optimum at finish
 SEP_KEEP = 0.8          # one outlet of a pressure-driven separator leaves at >= 0.8 x feed pressure
@@ -330,23 +331,45 @@ def source_failures(rows):
     return fails
 
 
-def ideal_plant(m, ref=None):
-    """plant_cost output with an ideal catalyst: the reference catalyst at IDEAL_R x activity, S = 1 and no
-    deactivation, at the same design."""
+def ideal_plant(m, ref=None, candidates=None):
+    """plant_cost output with an ideal catalyst at the same design: a catalyst made ideal (IDEAL_R x activity, S = 1,
+    no deactivation) from the reference catalyst and from the candidate records (the cheapest ones), the lowest of
+    these. Because the plant cost falls with activity and selectivity (check_model), it lies below every candidate's
+    own cost, so the catalyst-dependent cost of a ranked catalyst is never negative."""
     ref = ref or m.reference()
-    rec = dict(ref.get("record") or {})
-    if not rec:
-        return None
-    rec.update(r=float(rec.get("r") or 1.0) * IDEAL_R, S=1.0, t_cycle_h=None)
-    try:
-        return m.plant_cost(rec)
-    except Exception:  # noqa: BLE001
-        return None
+    best = None
+    for rec in [ref.get("record")] + list(candidates or []):
+        if not rec:
+            continue
+        x = dict(rec)
+        x.update(r=float(x.get("r") or 1.0) * IDEAL_R, S=1.0, t_cycle_h=None)
+        try:
+            out = m.plant_cost(x)
+            c = float(out["cost_usd_per_t"])
+        except Exception:  # noqa: BLE001
+            continue
+        if math.isfinite(c) and (best is None or c < best[0]):
+            best = (c, out)
+    return best[1] if best else None
 
 
-def ideal_cost(m, ref=None):
+def ideal_candidates(m, df, n=20):
+    """The n cheapest records not near equilibrium, as plant_cost inputs (for ideal_plant)."""
+    keep = ("paper", "idx", "catalyst", "T_K", "P_bar", "X", "S", "r", "y_key", "y_cofeed", "t_cycle_h", "components")
+    rows = df.sort_values("cost").to_dict("records")
+    out = []
+    for r in rows:
+        rec = {k: r.get(k) for k in keep if k in r}
+        if not saturated(m, rec):
+            out.append(rec)
+        if len(out) >= n:
+            break
+    return out
+
+
+def ideal_cost(m, ref=None, candidates=None):
     """Plant cost with an ideal catalyst at the same design; cost - ideal_cost is the catalyst-dependent cost."""
-    out = ideal_plant(m, ref)
+    out = ideal_plant(m, ref, candidates)
     try:
         return float(out["cost_usd_per_t"]) if out else None
     except (KeyError, TypeError, ValueError):
@@ -457,11 +480,12 @@ def ranking(m, df, ref):
         return dict(status="no unsaturated record", n_saturated=int(d.saturated.sum()))
     best = ok.loc[ok.groupby(["paper", "catkey"]).cost.idxmin()].sort_values("cost")
     c0 = float(best.cost.iloc[0])
-    ideal = ideal_cost(m, ref)
-    if ideal is None or ideal >= c0:
+    ideal = ideal_cost(m, ref, ideal_candidates(m, d))
+    if ideal is None or ideal > c0 * (1 + 1e-9):
         ideal = 0.0                       # no ideal plant: rank on the total cost
-    dep0 = c0 - ideal
-    tie = best[best.cost - ideal <= dep0 * (1 + TIE_DEP_REL)]
+    ideal = min(ideal, c0)
+    dep0 = c0 - ideal                     # 0 when the cheapest catalyst is already ideal at this design
+    tie = best[best.cost - ideal <= dep0 * (1 + TIE_DEP_REL) + DEP_FLOOR * ideal]
     share = lambda row: (float(getattr(row, "part_catalyst", 0) or 0) / float(row.cost)) if row.cost else None   # noqa: E731
     group = [dict(paper=r.paper, catalyst=r.catalyst, T_C=round(float(r.T_K) - 273.15), cost=round(float(r.cost), 2),
                   catalyst_dependent=round(float(r.cost) - ideal, 3),
@@ -470,7 +494,7 @@ def ranking(m, df, ref):
     rc = float(ref.get("cost_usd_per_t") or 0)
     deps = (best.cost - ideal).tolist()
     return dict(tie_rel=TIE_DEP_REL, basis="catalyst-dependent cost = plant cost - plant cost with an ideal catalyst",
-                ideal_plant_cost=round(ideal, 2), n_costed=int(len(d)), n_saturated=int(d.saturated.sum()),
+                ideal_plant_cost=round(ideal, 2), ideal_plant_cost_exact=ideal, n_costed=int(len(d)), n_saturated=int(d.saturated.sum()),
                 n_catalysts=int(len(best)), cheapest_cost=round(c0, 2), best_catalyst_dependent=round(dep0, 3),
                 catalyst_dependent_median=round(float(sorted(deps)[len(deps) // 2]), 3),
                 catalyst_dependent_share_of_cost=round(dep0 / c0, 5) if c0 else None,
@@ -494,8 +518,8 @@ def group_of(costs, ideal=0.0, tol=TIE_DEP_REL):
     for c, v in ok:
         best[_catkey(c)] = min(v, best.get(_catkey(c), math.inf))
     c0 = min(best.values())
-    ideal = ideal if (ideal is not None and ideal < c0) else 0.0
-    return {k for k, v in best.items() if v - ideal <= (c0 - ideal) * (1 + tol)}
+    ideal = min(ideal, c0) if (ideal is not None and ideal <= c0 * (1 + 1e-9)) else 0.0
+    return {k for k, v in best.items() if v - ideal <= (c0 - ideal) * (1 + tol) + DEP_FLOOR * ideal}
 
 
 def rank_changed(before, after, ideal_before=0.0, ideal_after=0.0):
