@@ -56,3 +56,38 @@ cross-evaluation of every model on every run's records, leading-group Jaccard an
 Replicate comparison of r1b and r2 (A21 models, their own records): leading groups 68 of 86 and 34 of 69 catalysts,
 Jaccard 0.36, Spearman 0.54 over 50 common catalysts; cross-evaluation shows the model, not the records, moves the
 cost (r1b model 3546 / 3613, r2 model 3199 / 3256 USD/t median on r1b / r2 records).
+
+## Additions 2026-11-27 evening (user: harmonized recompute, catalyst-dependent ranking, recommended configuration, figures, named cost metrics)
+
+**Run-to-run consistency metric.** `replicate_compare.py` aligns the settings by name (`a22.canonical_map`: reactor
+temperature, reactor pressure, per-pass conversion, product recovery, capacity, product pressure), puts every model on
+the median setting and recomputes. The method spread (reference-cost range at the common setting) is the core metric;
+the report splits the difference automatically by setting (one setting moved at a time, plus interaction) and by cost
+part at the common setting, and compares the catalyst rankings on the same pooled records (Spearman, top-5/top-10
+overlap, leading-group Jaccard). nh3dec A21 r1b/r2/r3: own settings 382 USD/t (11.6 %) → common setting 161 USD/t
+(5.2 %); the remaining method spread is capital 155 and energy 126 USD/t; r1b's recovery 0.75 → 0.90 alone moves its
+reference by -517 USD/t. Report: `work/a22_upgrade/replicates_nh3dec_a21/replicates.md`.
+
+**Ranking on the catalyst-dependent cost** = plant cost − plant cost with an ideal catalyst (reference catalyst at 1e4 ×
+activity, S = 1, no decay) at the same design. Leading group within 10 % of the best catalyst-dependent cost. Review
+rank change uses the same quantity.
+
+**Recommended configuration** (generic, `a22.RECOMMENDED` in the prompt): task card → route and separation (≥ 2
+alternatives) → reactor T inside the record window (coldest − 50 K, hottest + 100 K) and P → per-pass conversion within a
+20 K approach to equilibrium → product recovery 0.80–0.995 (start 0.90), purge 1e-4–0.2, heat recovery 0.5–0.95 (start
+0.80) → optimize_design → catalyst ranking. The four canonical names are required; design bounds outside the envelope
+fail check_model unless a measured/published source sets them.
+
+**Three named cost metrics** (`a22_metrics.py`, replaces the single "attribution" in A22 reports): variance attribution
+(share of the variance of the record costs explained by one property group; interaction and the largest pair
+interactions listed), one-factor perturbation (USD/t for one fixed step at the reference), counterfactual contribution
+(Shapley split of a catalyst's cost difference to the reference; parts add up exactly). Activity is swapped together with
+its measurement conditions (rate, X, feed, P, T). Swaps outside the model's range (> 100 × the reference cost) are left out
+or reported as not decomposable.
+
+**Report figures** drawn by run_analysis: `fig_cost_breakdown.png` (A: reference, cheapest, median and ideal-catalyst
+plant by cost part, credits hatched left of zero, net totals; catalyst-dependent cost on a log scale) and
+`fig_ranking.png` (B: laboratory rank by the highest rate vs industrial rank by the catalyst-dependent cost; where the
+laboratory top 10 land). Replays: `work/a22_upgrade/metrics_replay/<run>/`.
+
+validate_a22 13/13, acceptance 23/23.

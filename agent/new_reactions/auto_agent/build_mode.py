@@ -1096,6 +1096,20 @@ class BuildMixin:
         import a22
         if a22.a22_on(self):                   # A22: leading group within the tie tolerance, near-equilibrium records apart
             s["a22_ranking"] = a22.ranking(m, df, ref)
+            try:                               # A22: three defined cost metrics, catalyst table, report figures
+                import a22_metrics
+                mt, table = a22_metrics.analyse(m, df, ref, recs, s["a22_ranking"])
+                s["a22_metrics"] = mt
+                pd.DataFrame(table).to_csv(self.ws / "a22_catalysts.csv", index=False)
+                parts = lambda row: {k[5:]: float(v) for k, v in row.items() if k.startswith("part_")}   # noqa: E731
+                pick = lambda t: df[(df.paper == t["paper"]) & (df.catalyst == t["catalyst"])].sort_values("cost").iloc[0]   # noqa: E731
+                best_p = parts(pick(table[0]).to_dict()) if table else None
+                med_p = parts(pick(table[len(table) // 2]).to_dict()) if table else None
+                ideal_p = a22.ideal_plant(m, ref)
+                s["a22_metrics"]["figures"] = a22_metrics.figures(self.ws, ref, s["a22_ranking"], table,
+                                                                 (ideal_p or {}).get("parts"), med_p, best_p)
+            except Exception as e:  # noqa: BLE001
+                s["a22_metrics_error"] = f"{type(e).__name__}: {str(e)[:300]}"
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
         return json.dumps(s, default=str)
 

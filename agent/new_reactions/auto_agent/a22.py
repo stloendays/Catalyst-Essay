@@ -330,17 +330,26 @@ def source_failures(rows):
     return fails
 
 
-def ideal_cost(m, ref=None):
-    """Plant cost with a catalyst that costs nothing extra: the reference catalyst at IDEAL_R x activity, S = 1 and no
-    deactivation, at the same design. cost - ideal_cost is the catalyst-dependent cost of a record."""
+def ideal_plant(m, ref=None):
+    """plant_cost output with an ideal catalyst: the reference catalyst at IDEAL_R x activity, S = 1 and no
+    deactivation, at the same design."""
     ref = ref or m.reference()
     rec = dict(ref.get("record") or {})
     if not rec:
         return None
     rec.update(r=float(rec.get("r") or 1.0) * IDEAL_R, S=1.0, t_cycle_h=None)
     try:
-        return float(m.plant_cost(rec)["cost_usd_per_t"])
+        return m.plant_cost(rec)
     except Exception:  # noqa: BLE001
+        return None
+
+
+def ideal_cost(m, ref=None):
+    """Plant cost with an ideal catalyst at the same design; cost - ideal_cost is the catalyst-dependent cost."""
+    out = ideal_plant(m, ref)
+    try:
+        return float(out["cost_usd_per_t"]) if out else None
+    except (KeyError, TypeError, ValueError):
         return None
 
 
@@ -565,7 +574,10 @@ nearest_record(rec, T_plant) to anchor a catalyst on its measurement nearest the
 Design choices (temperatures, pressures, recoveries, splits, conversions) are type=design and set by optimize_design;
 finish needs the reference within 1 % of the design optimum. Ranking is on the catalyst-dependent cost (plant cost minus
 the plant cost with an ideal catalyst at the same design); the result is the leading group (within 10 % of the best
-catalyst-dependent cost), not a single catalyst. Review: answer major issues by fixing or rejecting with evidence; minor
+catalyst-dependent cost), not a single catalyst. Cost metrics have three names, never one 'attribution': variance
+attribution (share of the spread of the record costs), one-factor perturbation (USD/t for one fixed step at the
+reference) and counterfactual contribution (Shapley split of a catalyst's cost difference to the reference); run_analysis
+computes all three and draws the cost-breakdown and ranking figures; quote them by these names in the report. Review: answer major issues by fixing or rejecting with evidence; minor
 issues may be deferred with a one-line reason; a missing direct validation of an extrapolation is not a defect when the
 extrapolation and its bounds are stated.
 

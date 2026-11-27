@@ -343,15 +343,17 @@ def render(h, closing=False):
         if rk:
             L += ["Lab ranking vs plant ranking (changed = groups where the lab's best is not the plant's best):", ""]
             L += _table(["lab metric", "level", "groups", "papers", "changed", "fraction", "95 % CI", "median regret"], rk) + [""]
-        if an.get("attribution_share"):
+        import a22 as _a22
+        if an.get("attribution_share") and not _a22.a22_on(h):    # A22: replaced by the three defined metrics
             L += ["Attribution of cost differences (share): " + ", ".join(f"{k} {_fmt(v, 3)}" for k, v in
                                                                           an["attribution_share"].items()), ""]
-        if an.get("cost_change_at_reference"):
+        if an.get("cost_change_at_reference") and not _a22.a22_on(h):
             L += ["Cost change at the reference (USD/t): " + ", ".join(f"{k}: {_fmt(v, 2)}" for k, v in
                                                                        an["cost_change_at_reference"].items()), ""]
     import a22
-    if a22.a22_on(h):                          # A22: leading group of catalysts
-        L += a22.report_lines(ws)
+    if a22.a22_on(h):                          # A22: leading group, figures and the three defined cost metrics
+        import a22_metrics
+        L += a22.report_lines(ws) + a22_metrics.report_lines(ws)
     to = _json(ws / "three_optima.json")
     if to:
         keys = [k for k in to if k != "input_fingerprint"][:12]

@@ -13,6 +13,7 @@
 9 wiring: amendment A22 stamped; A22 reviewer checklist and instructions; stoichiometric minimum with nu; deferred
   answers; task cards for the five reactions
 11 audit strings, design-search module order, finish without a feasible design point
+13 cost metrics (variance attribution, one-factor perturbation, counterfactual Shapley parts) and figures
 12 canonical setting names (alignment across runs), design envelope, approach to equilibrium, recommended order
 10 replay (when the A21 workspaces exist): the two known defects of nh3dec_a21_r1b (silent fallback, no transfer) and
    nh3dec_a21_r2 (PSA product recompressed from the tail pressure, purchased fuel) are caught
@@ -300,6 +301,52 @@ def t11_audit_strings_and_design_search(tmp):
     assert a22.finish_errors(H(ws)) == []
     (ws / "model_check.json").write_text(json.dumps({"reference": {"cost": 102.0}}), encoding="utf-8")
     assert a22.finish_errors(H(ws))
+
+
+def t13_cost_metrics_and_figures(tmp):
+    """Three named metrics: variance attribution, one-factor perturbation, counterfactual (Shapley parts add up);
+    the two report figures are drawn; a negative part (credit) keeps the net total."""
+    import pandas as pd
+    import a22_metrics as am
+    price = {"Ru": 100.0, "Ni": 1.0}
+
+    def pc(rec):
+        metal = price.get((rec.get("components") or [["Ni", 1]])[0][0], 1.0)
+        life = rec.get("t_cycle_h") or 8000.0
+        cat = metal / rec["r"] * math.exp(30e3 / R * (1 / rec["T_K"] - 1 / 700.0)) * 8000.0 / life
+        feed = 100.0 / max(rec["S"], 1e-3)
+        parts = {"feed": feed, "catalyst": cat, "energy": 10.0, "other": -5.0}
+        return {"cost_usd_per_t": sum(parts.values()), "parts": parts, "operating": {"T_K": 700.0, "P_bar": 1.0}}
+    m = types.SimpleNamespace(REACTION=NH3, plant_cost=pc)
+    base = dict(paper="ref", idx=0, catalyst="ref", T_K=700.0, P_bar=1.0, X=0.1, S=0.9, r=1.0, y_key=1.0, y_cofeed=0.0,
+                t_cycle_h=None, components=[["Ni", 1]])
+    ref = dict(pc(base), record=base)
+    recs = []
+    for i, (S, r, T, metal) in enumerate([(0.95, 2.0, 650, "Ni"), (0.80, 0.5, 700, "Ru"), (0.99, 1.0, 720, "Ni"),
+                                          (0.90, 4.0, 680, "Ru"), (0.85, 1.5, 690, "Ni")]):
+        recs.append(dict(base, paper=f"p{i}", idx=i, catalyst=f"C{i}", S=S, r=r, T_K=float(T), components=[[metal, 1]]))
+    va = am.variance_attribution(m, base, recs)
+    assert set(va["shares"]) == set(am.GROUPS) and va["n_records"] == 5 and va["shares"]["stability"] == 0.0
+    of = am.one_factor(m, base)["changes_usd_per_t"]
+    assert of["activity (rate) x2"] < 0 and of["selectivity +0.01"] < 0 and of["catalyst life x2"] is None
+    cf = am.counterfactual(m, base, recs[1])
+    assert abs(sum(cf["contributions_usd_per_t"].values()) - cf["difference"]) < 1e-2 and abs(cf["unexplained"]) < 1e-6, cf
+    assert cf["contributions_usd_per_t"]["stability"] == 0.0 and cf["contributions_usd_per_t"]["metal"] > 0
+    rows = [dict(r, cost=pc(r)["cost_usd_per_t"], **{"part_" + k: v for k, v in pc(r)["parts"].items()}) for r in recs]
+    df = pd.DataFrame(rows)
+    rk = a22.ranking(m, df, ref)
+    mt, table = am.analyse(m, df, ref, recs, rk)
+    assert len(table) == 5 and {"variance_attribution", "one_factor_perturbation", "counterfactual_contribution",
+                                "definitions", "lab_vs_plant"} <= set(mt)
+    ws = tmp / "w13"
+    ws.mkdir()
+    files = am.figures(ws, ref, rk, table, a22.ideal_plant(m, ref)["parts"], pc(recs[2])["parts"], pc(recs[0])["parts"])
+    assert files == ["fig_cost_breakdown.png", "fig_ranking.png"] and all((ws / f).stat().st_size > 10000 for f in files)
+    (ws / "analysis.json").write_text(json.dumps({"a22_metrics": mt, "a22_ranking": rk}, default=str), encoding="utf-8")
+    text = chr(10).join(am.report_lines(ws))
+    for name in ("variance attribution", "one factor perturbation", "counterfactual contribution", "fig_ranking.png"):
+        assert name in text, name
+    assert "Attribution of cost differences" not in text
 
 
 def t10_replay(tmp):
