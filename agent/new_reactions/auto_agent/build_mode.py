@@ -517,6 +517,10 @@ class BuildMixin:
         data = Path(path).read_bytes()
         return hashlib.sha256(a21.canonical_bytes("flowsheet.json", data) if a21_on(self) else data).hexdigest()
 
+    def b_query_knowledge(self, query, parameters):
+        import engineering_db                  # A21: verified generic engineering data, deterministic lookup
+        return json.dumps(engineering_db.query(self, query, parameters), ensure_ascii=False, default=str)
+
     def b_query_dft(self, request, formulas):
         import dft_db                          # A21: open DFT databases, request turned into formulas by the light model
         return json.dumps(dft_db.query(self, request, formulas), ensure_ascii=False, default=str)
@@ -774,6 +778,12 @@ class BuildMixin:
         deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
         out = deadline(self._check_model, limit) if deadline and limit else self._check_model()   # own 900 s deadline
         res = json.loads(out)
+        if res.get("passed"):
+            try:                               # A21: generic published parameters -> engineering-database candidates
+                import engineering_db
+                engineering_db.harvest(self.ws, self.ws.name, getattr(self, "reaction", ""))
+            except Exception as e:  # noqa: BLE001
+                self.log({"engineering_db_harvest_error": f"{type(e).__name__}: {e}"[:200]})
         if res.get("passed") and self._chain_due():
             chained = self._chain()          # A21: fixed follow-up steps without extra LLM turns
             # chain results first, failure text bounded, so the runner's output cut never removes next_action

@@ -586,6 +586,58 @@ def t10_extraction(tmp):
         full_mode.chain.extract = real
 
 
+def t11_engineering_db(tmp):
+    import correlations
+    import engineering_db as edb
+    version, entries = edb.load()
+    assert version.startswith("ed-") and len(entries) >= 30 and all(e["status"] == "verified" for e in entries)
+    assert all(e["category"] in edb.CATEGORIES for e in entries)
+    # deterministic lookup, citable rows, nothing reaction-specific returned
+    ws = tmp / "w11"
+    ws.mkdir()
+    logs = []
+    h = types.SimpleNamespace(ws=ws, log=logs.append, holdout=None)
+    r = edb.query(h, "compressor purchased cost correlation", [])
+    names = [x["parameter"] for x in r["results"]]
+    assert "capital.turton_centrifugal_compressor_K1" in names, names
+    r = edb.query(h, "", ["capital.cepci_2019"])
+    x = r["results"][0]
+    assert x["parameter"] == "capital.cepci_2019" and x["value"] == 607.5
+    assert correlations.source_failures(ws, [dict(x["sources_row"], parameter="cepci")]) == []
+    assert correlations.source_failures(ws, [dict(x["sources_row"], parameter="cepci", value=600.0)]) != []
+    r = edb.query(h, "annual operating hours of a continuous plant", [])
+    assert r["results"] and r["results"][0]["value"] == 8000.0
+    assert not edb.query(h, "catalyst turnover frequency kinetics", [])["results"]
+    shown = json.dumps(edb.query(h, "cost index scaling exponent lang factor", []))
+    assert "verification" not in shown and "evidence" not in shown and "origin" not in shown
+    # entries naming a held-out source are withheld for the run
+    import runner  # noqa: F401   (holdout_hit is taken from the run class's module, as for runner.Run)
+    h2 = type("RunLike", (), {"__module__": "runner"})()
+    h2.ws, h2.log, h2.holdout = ws, logs.append, {"url_fragments": ["chemengonline.com"]}
+    r = edb.query(h2, "", ["capital.cepci_2019"])
+    assert not r["results"] and logs[-1]["query_knowledge"]["withheld"] >= 1
+    # harvest: generic published rows only; candidates are never returned to the agent
+    old = edb.CANDIDATES
+    edb.CANDIDATES = tmp / "edb" / "candidates.json"
+    try:
+        (ws / "sources.csv").write_text(
+            "parameter,value,unit,type,source,location,low,high,note\n"
+            "compressor.isentropic_efficiency,0.78,1,published,https://example.org/a.pdf,p3,,,\n"
+            "kinetics.Ea,80,kJ/mol,published,https://example.org/b.pdf,p2,,,\n"
+            "basis.capacity_t_per_y,1000,t/y,published,https://example.org/c.pdf,p1,,,\n"
+            "equipment.pump_eta,0.7,1,assumption,,,,,\n", encoding="utf-8")
+        assert edb.harvest(ws, "ch4_x", "r") == 1
+        c = json.loads(edb.CANDIDATES.read_text(encoding="utf-8"))
+        assert [v["parameter"] for v in c.values()] == ["compressor.isentropic_efficiency"]
+        assert not any(x["value"] == 0.78 for x in edb.query(h, "compressor isentropic efficiency", [])["results"])
+    finally:
+        edb.CANDIDATES = old
+    # wiring: tool and prompt for A21 builds, allowed in every stage, source check knows the prefix
+    src = (A / "runner.py").read_text(encoding="utf-8")
+    assert "engineering_db.TOOL" in src and '"query_knowledge"}' in src
+    assert edb.db_sha256() and "database:engineering/" in (A / "correlations.py").read_text(encoding="utf-8")
+
+
 def t6_wiring():
     assert bm.FEEDBACK_AMENDMENT >= "A21"
     src = (A / "runner.py").read_text(encoding="utf-8")
@@ -631,4 +683,6 @@ if __name__ == "__main__":
         print("9 independent-review fixes: PASS")
         t10_extraction(tmp)
         print("10 extraction: trimmed parse, cross-run cache: PASS")
-    print("A21 validation: 10/10 PASS")
+        t11_engineering_db(tmp)
+        print("11 engineering database (query_knowledge, harvest, holdout): PASS")
+    print("A21 validation: 11/11 PASS")

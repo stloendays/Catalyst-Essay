@@ -584,7 +584,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             from build_mode import a21_on
             if a21_on(self):                       # A21: deterministic first
                 import a21
-                instructions += a21.PROMPT
+                import engineering_db              # A21: verified generic engineering data (query_knowledge)
+                instructions += a21.PROMPT + engineering_db.PROMPT
+                tools = tools + [engineering_db.TOOL]
                 if getattr(self, "atomic", False):
                     import dft_db                  # A21: open DFT databases for the atomic layer
                     tools = tools + [dft_db.TOOL]
@@ -711,7 +713,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     # A21: the read-only module catalog goes with plan_workflow, whose errors point to it (A20/A21
                     # development builds called list_modules or describe_module in literature and parameter stages 12
                     # times and were refused each time)
-                    allowed = set(allowed) | {"list_modules", "describe_module"}
+                    allowed = set(allowed) | {"list_modules", "describe_module", "query_knowledge"}
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                 if self.build and getattr(self, "closeout", None):
