@@ -8,10 +8,12 @@
 5 separator_pressure and the task card (purity, pressure, capacity, purchased fuel, hours)
 6 design variables: assumption with a design key fails; capital/price keys and task-card values do not
 7 kinetics_fit: rate_constant of an integral record; Ea recovered from synthetic data; nearest_record
-8 ranking: leading group within 1 %, near-equilibrium records apart; rank_changed only when the groups do not overlap
+8 ranking on the catalyst-dependent cost (ideal-catalyst plant subtracted), leading group within 10 %, near-equilibrium
+  records apart; rank_changed only when the groups do not overlap
 9 wiring: amendment A22 stamped; A22 reviewer checklist and instructions; stoichiometric minimum with nu; deferred
   answers; task cards for the five reactions
 11 audit strings, design-search module order, finish without a feasible design point
+12 canonical setting names (alignment across runs), design envelope, approach to equilibrium, recommended order
 10 replay (when the A21 workspaces exist): the two known defects of nh3dec_a21_r1b (silent fallback, no transfer) and
    nh3dec_a21_r2 (PSA product recompressed from the tail pressure, purchased fuel) are caught
 """
@@ -187,17 +189,64 @@ def t7_kinetics_fit(tmp):
 
 
 def t8_ranking(tmp):
+    """Leading group on the catalyst-dependent cost (plant cost - ideal-catalyst plant), near-equilibrium apart."""
     import pandas as pd
+    ref_rec = dict(paper="ref", catalyst="ref", T_K=700.0, P_bar=1.0, X=0.1, S=0.9, r=1.0, y_key=1.0, t_cycle_h=None)
     m = types.SimpleNamespace(REACTION=NH3)
+    m.plant_cost = lambda rec: {"cost_usd_per_t": 95.0 + 5.0 / rec["r"] + 10 * (1 - rec["S"])}
+    ref = {"cost_usd_per_t": 101.0, "parts": {"catalyst": 1.0}, "record": ref_rec}
+    assert abs(a22.ideal_cost(m, ref) - 95.0) < 1e-3
     df = pd.DataFrame([dict(paper="p1", catalyst="A", T_K=700, P_bar=1.0, y_key=1.0, X=0.2, cost=100.0, part_catalyst=1.0),
-                       dict(paper="p1", catalyst="B", T_K=700, P_bar=1.0, y_key=1.0, X=0.2, cost=100.5, part_catalyst=1.5),
+                       dict(paper="p1", catalyst="B", T_K=700, P_bar=1.0, y_key=1.0, X=0.2, cost=100.4, part_catalyst=1.5),
                        dict(paper="p2", catalyst="C", T_K=700, P_bar=1.0, y_key=1.0, X=0.2, cost=103.0, part_catalyst=4.0),
                        dict(paper="p2", catalyst="D", T_K=800, P_bar=1.0, y_key=1.0, X=0.999, cost=90.0, part_catalyst=0.1)])
-    rk = a22.ranking(m, df, {"cost_usd_per_t": 101.0, "parts": {"catalyst": 1.0}})
-    assert rk["n_saturated"] == 1 and rk["leading_group_size"] == 2 and rk["cheapest_cost"] == 100.0, rk
+    rk = a22.ranking(m, df, ref)
+    assert rk["n_saturated"] == 1 and rk["leading_group_size"] == 2 and abs(rk["best_catalyst_dependent"] - 5.0) < 2e-3, rk
     assert {g["catalyst"] for g in rk["leading_group"]} == {"A", "B"} and rk["runner_up_outside"]["catalyst"] == "C"
-    assert not a22.rank_changed([("A", 100.0), ("B", 100.5), ("C", 103)], [("A", 100.6), ("B", 100.0), ("C", 103)])
-    assert a22.rank_changed([("A", 100.0), ("B", 100.5), ("C", 103)], [("A", 110.0), ("B", 110.5), ("C", 103)])
+    assert abs(rk["ideal_plant_cost"] - 95.0) < 2e-3 and abs(rk["catalyst_dependent_share_of_cost"] - 0.05) < 1e-4
+    # on the total cost all three would tie within 10 %; on the catalyst-dependent cost only A and B do
+    assert len(a22.group_of([("A", 100.0), ("B", 100.4), ("C", 103.0)])) == 3
+    assert a22.group_of([("A", 100.0), ("B", 100.4), ("C", 103.0)], 95.0) == {"a", "b"}
+    assert not a22.rank_changed([("A", 100.0), ("B", 100.4), ("C", 103)], [("A", 100.5), ("B", 100.0), ("C", 103)], 95.0, 95.0)
+    assert a22.rank_changed([("A", 100.0), ("B", 100.4), ("C", 103)], [("A", 110.0), ("B", 110.5), ("C", 103)], 95.0, 95.0)
+
+
+def t12_canonical_and_envelope(tmp):
+    """Setting names aligned across runs; design bounds inside the general envelope; approach to equilibrium."""
+    p1 = {"design.reactor_temperature_K": 1073.0, "design.max_reactor_T_K": 1100.0, "design.reactor_pressure_bar": 20.0,
+          "design.per_pass_conversion": 0.99, "design.psa_h2_recovery": 0.9, "separation.psa_n2_recovery_to_product": 0.003,
+          "design.nh3_recovery": 0.99, "capital.share.psa": 0.3}
+    cm = a22.canonical_map(p1, "H2")
+    assert cm == {"design.reactor_T_K": ["design.reactor_temperature_K"], "design.reactor_P_bar": ["design.reactor_pressure_bar"],
+                  "design.per_pass_conversion": ["design.per_pass_conversion"],
+                  "design.product_recovery": ["design.psa_h2_recovery"]}, cm
+    p2 = dict(p1, **{"design.reactor_T_K": 973.0, "design.product_recovery": 0.85})
+    cm2 = a22.canonical_map(p2, "H2")
+    assert cm2["design.reactor_T_K"] == ["design.reactor_T_K"] and cm2["design.product_recovery"] == ["design.product_recovery"]
+    m = types.SimpleNamespace(REACTION=NH3, PARAMS={c: 1.0 for c in a22.CANON})
+    recs = [dict(T_K=600.0), dict(T_K=800.0)]
+    ref = {"operating": {"T_K": 900.0, "P_bar": 20.0, "per_pass_conversion": 0.5}}
+    rows = [dict(parameter="design.reactor_T_K", type="design", low="550", value="900", high="900"),
+            dict(parameter="design.reactor_P_bar", type="design", low="10", value="20", high="40"),
+            dict(parameter="design.per_pass_conversion", type="design", low="0.3", value="0.5", high="0.9"),
+            dict(parameter="design.product_recovery", type="design", low="0.8", value="0.9", high="0.99"),
+            dict(parameter="design.heat_recovery_fraction", type="design", low="0.5", value="0.8", high="0.9")]
+    assert a22.envelope_failures(rows, m, ref, recs) == [], a22.envelope_failures(rows, m, ref, recs)
+    bad = [dict(r) for r in rows]
+    bad[0]["high"] = "1000"                       # hotter than the hottest record + 100 K
+    bad[3]["value"] = bad[3]["low"] = "0.75"      # recovery below the general range
+    bad[4]["high"] = "0.99"                       # heat recovery above the general range
+    f = a22.envelope_failures(bad[:4] + [bad[4]], m, ref, recs)
+    assert len(f) == 3 and all("outside the general range" in x for x in f), f
+    pub = [dict(r) for r in bad]
+    pub[3]["type"] = "published"
+    assert len(a22.envelope_failures(pub, m, ref, recs)) == 2
+    near_eq = {"operating": {"T_K": 973.15, "P_bar": 20.0, "per_pass_conversion": 0.995}}
+    f = a22.envelope_failures(rows, m, near_eq, recs + [dict(T_K=950.0)])
+    assert any("approach" in x for x in f), f
+    f = a22.envelope_failures(rows[:3], m, ref, recs)
+    assert any(x.startswith("design.product_recovery: declare it") for x in f), f
+    assert "Recommended order" in a22.PROMPT
 
 
 def t9_wiring(tmp):
@@ -243,7 +292,7 @@ def t11_audit_strings_and_design_search(tmp):
     ws.mkdir()
     (ws / "design_opt.json").write_text(json.dumps({"status": "no_feasible_point", "optimum": None,
                                                     "rejected_points": [{"reason": "x"}]}), encoding="utf-8")
-    (ws / "analysis.json").write_text(json.dumps({"a22_ranking": {}}), encoding="utf-8")
+    (ws / "analysis.json").write_text(json.dumps({"a22_ranking": {"ideal_plant_cost": 1.0}}), encoding="utf-8")
     errs = a22.finish_errors(H(ws))
     assert errs and "no feasible point" in errs[0], errs
     (ws / "design_opt.json").write_text(json.dumps({"status": "ok", "optimum": {"cost_usd_per_t": 100.0}}), encoding="utf-8")

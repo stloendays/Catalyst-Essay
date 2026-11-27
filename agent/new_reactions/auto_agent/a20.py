@@ -320,19 +320,23 @@ def impact_of_params(h, changes):
                 except Exception:  # noqa: BLE001
                     out.append((r.get("catalyst"), None))
             return out
+        import a22
+        on22 = a22.a22_on(h)
         before = costs()
+        ib = a22.ideal_cost(m) if on22 else 0.0
         old = {k: m.PARAMS[k] for k in new}
         try:
             m.PARAMS.update(new)
             after_pair = h._reference_pair(m)
             after = costs()
+            ia = a22.ideal_cost(m) if on22 else 0.0
         finally:
             m.PARAMS.update(old)
         ok = [i for i in range(len(recs)) if before[i][1] is not None and after[i][1] is not None]
         rho = _spearman([before[i][1] for i in ok], [after[i][1] for i in ok])
         cheap = lambda c: min((c[i] for i in ok), key=lambda x: x[1])[0] if ok else None   # noqa: E731
         import a22
-        changed = (a22.rank_changed([before[i] for i in ok], [after[i] for i in ok]) if a22.a22_on(h)
+        changed = (a22.rank_changed([before[i] for i in ok], [after[i] for i in ok], ib, ia) if on22
                    else cheap(before) != cheap(after)) or rho < RANK_RHO
         return _impact(100 * (after_pair["cost"] - base["cost"]) / base["cost"],
                        100 * (after_pair["energy"] - base["energy"]) / max(base["energy"], 1e-12),
@@ -379,7 +383,7 @@ def impact_of_record(h, recs, fix):
         cheap = lambda c: min((c[i] for i in ok), key=lambda x: x[1])[0]   # noqa: E731
         return _impact(100 * (after[j][1] - before[j][1]) / before[j][1], None,
                        "record correction: the record's cost and the ranking of the records",
-                       rank_changed=(__import__('a22').rank_changed([before[i] for i in ok], [after[i] for i in ok]) if __import__('a22').a22_on(h) else cheap(before) != cheap(after)) or rho < RANK_RHO, rank_rho=round(rho, 4),
+                       rank_changed=(__import__('a22').rank_changed([before[i] for i in ok], [after[i] for i in ok], __import__('a22').ideal_cost(h._load_model()) or 0.0, __import__('a22').ideal_cost(h._load_model()) or 0.0) if __import__('a22').a22_on(h) else cheap(before) != cheap(after)) or rho < RANK_RHO, rank_rho=round(rho, 4),
                        record=key, field=field, value=fix["value"])
     except Exception as e:  # noqa: BLE001
         return _impact(None, None, "record correction could not be applied", error=f"{type(e).__name__}: {str(e)[:200]}")

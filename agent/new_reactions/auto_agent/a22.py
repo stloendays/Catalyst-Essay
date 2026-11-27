@@ -41,7 +41,9 @@ SPREAD_MAX = 10.0       # plant activity of one catalyst from its lab temperatur
 T_AWAY_K = 25.0         # records further than this from the plant temperature must be transferred
 DT_PROBE_K = 20.0
 MAX_SPREAD_CALLS = 400  # plant_cost calls of the spread check (check_model time)
-TIE_REL = 0.01          # near-tie group: within 1 % of the cheapest plant cost
+TIE_REL = 0.01          # (A22 first version, kept for the record) leading group on the total plant cost
+TIE_DEP_REL = 0.10      # leading group: catalyst-dependent cost within 10 % of the best catalyst's
+IDEAL_R = 1e4           # the catalyst-independent plant: the reference catalyst with 1e4 x activity, S = 1, no decay
 OPT_REL = 0.01          # reference within 1 % of the design optimum at finish
 SEP_KEEP = 0.8          # one outlet of a pressure-driven separator leaves at >= 0.8 x feed pressure
 FIRED_TYPES = ("furnace", "fired_heater", "boiler", "heater", "burner")
@@ -49,6 +51,28 @@ HARNESS_FILES = {"unitops", "physics_gate", "unitops_equipment", "mkm_solver", "
 DESIGN_KEYS = ("recovery", "purge_fraction", "split_fraction", "split_ratio", "reflux", "recycle_ratio", "per_pass",
                "reactor_t", "reactor_p")
 NOT_DESIGN = ("capital", "price", "finance", "cost", "basis", "feed", "utilities", "kinetics", "thermo")
+
+# Four design settings every build declares under these names, so replicate builds can be put on one setting
+# (replicate_compare.py) and the optimiser stays in a general engineering envelope.
+CANON = ("design.reactor_T_K", "design.reactor_P_bar", "design.per_pass_conversion", "design.product_recovery")
+# Class-level envelopes (fractions; temperatures from the records). Basis: usual ranges of continuous gas-phase
+# catalytic plants (Towler & Sinnott 2013 ch. 6, 16; Seider et al., Product and Process Design Principles, 4th ed.,
+# ch. 6-9): product recovery of a purification step 0.80-0.995, heat recovery 0.5-0.95, purge 1e-4-0.2, and a
+# per-pass conversion no closer to equilibrium than an approach of APPROACH_K (the usual 10-30 K approach-to-equilibrium
+# specification of catalytic reactors; closer needs an unbounded catalyst volume).
+APPROACH_K = 20.0
+ENVELOPE = {"design.product_recovery": (0.80, 0.995), "design.per_pass_conversion": (0.02, 0.999),
+            "heat_recovery": (0.50, 0.95), "purge": (1e-4, 0.20)}
+T_WINDOW_K = (50.0, 100.0)    # reactor temperature within [coldest record - 50 K, hottest record + 100 K]
+RECOMMENDED = """Recommended order of the plant decisions (A22; each step uses the previous ones):
+1 battery limit, product purity/pressure, capacity and fuel policy from task_card.json;
+2 route and separation train: compare at least two with unitops energy and capital (record_decision);
+3 reactor temperature inside the window of the records (coldest - 50 K to hottest + 100 K) and pressure from
+  equilibrium and the product pressure; per-pass conversion at most the equilibrium conversion with a 20 K approach;
+4 product recovery 0.80-0.995 (start 0.90), purge 1e-4-0.2, heat recovery 0.5-0.95 (start 0.80);
+5 optimize_design over these bounds and adopt the optimum; 6 rank the catalysts at that design.
+Declare design.reactor_T_K, design.reactor_P_bar, design.per_pass_conversion and design.product_recovery under exactly
+these names (type=design, or low = value = high with a note when the process has no such freedom)."""
 
 
 def a22_on(h):
@@ -306,6 +330,95 @@ def source_failures(rows):
     return fails
 
 
+def ideal_cost(m, ref=None):
+    """Plant cost with a catalyst that costs nothing extra: the reference catalyst at IDEAL_R x activity, S = 1 and no
+    deactivation, at the same design. cost - ideal_cost is the catalyst-dependent cost of a record."""
+    ref = ref or m.reference()
+    rec = dict(ref.get("record") or {})
+    if not rec:
+        return None
+    rec.update(r=float(rec.get("r") or 1.0) * IDEAL_R, S=1.0, t_cycle_h=None)
+    try:
+        return float(m.plant_cost(rec)["cost_usd_per_t"])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def canonical_map(params, product=None):
+    """{canonical key: [PARAMS keys]} for a model: exact canonical names first, otherwise the generic name patterns
+    (reactor temperature/pressure, per-pass conversion, recovery of the product) used before A22."""
+    keys = list(params)
+    low = {k: k.lower() for k in keys}
+    prod = (product or "").lower()
+    out = {}
+    for c in CANON:
+        if c in params:
+            out[c] = [c]
+    pats = {"design.reactor_T_K": (r"(reactor|reaction|bed)_?(t_k|temperature)", r"max|min|inlet|outlet|ambient|feed"),
+            "design.reactor_P_bar": (r"(reactor|reaction|bed)_?(p_bar|pressure)", r"drop|max|min|feed|tail"),
+            "design.per_pass_conversion": (r"(per_pass|single_pass|pass)_?conversion|conversion_?per_pass", r"max|min"),
+            "design.product_recovery": (r"recovery", r"heat|energy|tail|purge|reactant")}
+    import re as _re
+    for c, (pat, neg) in pats.items():
+        if c in out:
+            continue
+        hits = [k for k in keys if (low[k].startswith(("design", "process", "reactor", "separation", "psa")) or "design" in low[k])
+                and _re.search(pat, low[k]) and not _re.search(neg, low[k])]
+        if c == "design.product_recovery":
+            named = [k for k in hits if prod and _re.search(r"(^|[._])" + _re.escape(prod) + r"([._]|$)", low[k])]
+            generic = [k for k in hits if _re.search(r"(^|[._])product_recovery|recovery_product", low[k])]
+            hits = named or generic or (hits if len(hits) == 1 else [])
+        if hits:
+            out[c] = hits
+    return out
+
+
+def envelope_failures(rows, m, ref, recs):
+    """The four canonical settings are declared; design bounds stay inside the general envelopes; the reactor
+    temperature stays near the records; the per-pass conversion keeps a margin to equilibrium."""
+    fails = []
+    by = {r.get("parameter"): r for r in rows}
+    for c in CANON:
+        if c not in by:
+            fails.append(f"{c}: declare it in sources.csv under this name (type=design with low/high, or low = value = "
+                         "high with a note when the process has no such freedom) and read it from PARAMS")
+        elif c not in m.PARAMS:
+            fails.append(f"{c}: in sources.csv but not in PARAMS")
+    Ts = [float(r["T_K"]) for r in recs if r.get("T_K")]
+    env = dict(ENVELOPE)
+    if Ts:
+        env["design.reactor_T_K"] = (min(Ts) - T_WINDOW_K[0], max(Ts) + T_WINDOW_K[1])
+    for key, row in by.items():
+        k = (key or "").lower()
+        typ = (row.get("type") or "").strip().lower()
+        if typ in ("measured", "published"):
+            continue                      # a cited value or range may lie outside the general envelope
+        lim = env.get(key) or next((v for w, v in env.items() if not w.startswith("design.") and w in k
+                                    and k.startswith(("design", "process", "separation", "heat"))), None)
+        if not lim:
+            continue
+        lo, hi = lim
+        vals = [row.get(x) for x in ("low", "value", "high")]
+        try:
+            vals = [float(v) for v in vals if v not in (None, "")]
+        except ValueError:
+            continue
+        if vals and (min(vals) < lo - 1e-12 or max(vals) > hi + 1e-12):
+            fails.append(f"{key}: low/value/high {vals} outside the general range [{lo:.4g}, {hi:.4g}] "
+                         "(A22 envelope; a measured/published source may set a wider range)")
+    try:
+        T, P = (ref.get("operating") or {}).get("T_K"), (ref.get("operating") or {}).get("P_bar")
+        X = (ref.get("operating") or {}).get("per_pass_conversion")
+        if T and P and X:
+            xe = min(x_eq(m, dict(T_K=T - APPROACH_K, P_bar=P, y_key=1.0)), x_eq(m, dict(T_K=T + APPROACH_K, P_bar=P, y_key=1.0)))
+            if X > xe + 1e-9:
+                fails.append(f"per-pass conversion {X:.4g} > {xe:.4g}, the equilibrium conversion with a "
+                             f"{APPROACH_K:.0f} K approach at the plant ({T:.1f} K, {P:.3g} bar, pure key feed)")
+    except Exception:  # noqa: BLE001
+        pass
+    return fails
+
+
 def check(h, m, ref, recs):
     """All A22 gate failures for check_model: {name: [messages]}."""
     import csv
@@ -317,7 +430,9 @@ def check(h, m, ref, recs):
     sp = h.ws / "sources.csv"
     if sp.exists():
         with sp.open(encoding="utf-8") as fh:
-            out["design_variables"] = source_failures(list(csv.DictReader(fh)))
+            rows = list(csv.DictReader(fh))
+        out["design_variables"] = source_failures(rows)
+        out["design_envelope"] = envelope_failures(rows, m, ref, recs)
     return {k: v for k, v in out.items() if v}
 
 
@@ -333,25 +448,36 @@ def ranking(m, df, ref):
         return dict(status="no unsaturated record", n_saturated=int(d.saturated.sum()))
     best = ok.loc[ok.groupby(["paper", "catkey"]).cost.idxmin()].sort_values("cost")
     c0 = float(best.cost.iloc[0])
-    tie = best[best.cost <= c0 * (1 + TIE_REL)]
+    ideal = ideal_cost(m, ref)
+    if ideal is None or ideal >= c0:
+        ideal = 0.0                       # no ideal plant: rank on the total cost
+    dep0 = c0 - ideal
+    tie = best[best.cost - ideal <= dep0 * (1 + TIE_DEP_REL)]
     share = lambda row: (float(getattr(row, "part_catalyst", 0) or 0) / float(row.cost)) if row.cost else None   # noqa: E731
     group = [dict(paper=r.paper, catalyst=r.catalyst, T_C=round(float(r.T_K) - 273.15), cost=round(float(r.cost), 2),
+                  catalyst_dependent=round(float(r.cost) - ideal, 3),
                   catalyst_share=round(share(r), 5) if share(r) is not None else None) for r in tie.itertuples()]
     ref_parts = ref.get("parts") or {}
     rc = float(ref.get("cost_usd_per_t") or 0)
-    return dict(tie_rel=TIE_REL, n_costed=int(len(d)), n_saturated=int(d.saturated.sum()),
-                n_catalysts=int(len(best)), cheapest_cost=round(c0, 2), leading_group=group[:30],
-                leading_group_size=len(group),
+    deps = (best.cost - ideal).tolist()
+    return dict(tie_rel=TIE_DEP_REL, basis="catalyst-dependent cost = plant cost - plant cost with an ideal catalyst",
+                ideal_plant_cost=round(ideal, 2), n_costed=int(len(d)), n_saturated=int(d.saturated.sum()),
+                n_catalysts=int(len(best)), cheapest_cost=round(c0, 2), best_catalyst_dependent=round(dep0, 3),
+                catalyst_dependent_median=round(float(sorted(deps)[len(deps) // 2]), 3),
+                catalyst_dependent_share_of_cost=round(dep0 / c0, 5) if c0 else None,
+                leading_group=group[:30], leading_group_size=len(group),
                 runner_up_outside=(dict(catalyst=best.iloc[len(tie)].catalyst, paper=best.iloc[len(tie)].paper,
-                                        cost=round(float(best.iloc[len(tie)].cost), 2)) if len(best) > len(tie) else None),
+                                        cost=round(float(best.iloc[len(tie)].cost), 2),
+                                        catalyst_dependent=round(float(best.iloc[len(tie)].cost) - ideal, 3))
+                                   if len(best) > len(tie) else None),
                 reference_catalyst_share=round(float(ref_parts.get("catalyst", 0) or 0) / rc, 5) if rc else None,
                 spread_best_to_median_pct=round(100 * (float(best.cost.median()) - c0) / c0, 3),
                 note=("catalysts in the leading group differ by less than the tie tolerance; the group, not a single "
                       "catalyst, is the result"))
 
 
-def group_of(costs, tol=TIE_REL):
-    """Leading group of a list [(catalyst, cost)]."""
+def group_of(costs, ideal=0.0, tol=TIE_DEP_REL):
+    """Leading group of a list [(catalyst, cost)] on the catalyst-dependent cost (cost - ideal)."""
     ok = [(c, v) for c, v in costs if v is not None]
     if not ok:
         return set()
@@ -359,12 +485,14 @@ def group_of(costs, tol=TIE_REL):
     for c, v in ok:
         best[_catkey(c)] = min(v, best.get(_catkey(c), math.inf))
     c0 = min(best.values())
-    return {k for k, v in best.items() if v <= c0 * (1 + tol)}
+    ideal = ideal if (ideal is not None and ideal < c0) else 0.0
+    return {k for k, v in best.items() if v - ideal <= (c0 - ideal) * (1 + tol)}
 
 
-def rank_changed(before, after):
-    """A fix changes the ranking only when the leading groups before and after do not overlap."""
-    return not (group_of(before) & group_of(after))
+def rank_changed(before, after, ideal_before=0.0, ideal_after=0.0):
+    """A fix changes the ranking only when the leading groups (catalyst-dependent cost) before and after do not
+    overlap."""
+    return not (group_of(before, ideal_before) & group_of(after, ideal_after))
 
 
 # ------------------------------------------------------------------ finish
@@ -384,7 +512,7 @@ def finish_errors(h):
         errs.append(f"reference cost {rc:.6g} is more than {100 * OPT_REL:.0f} % above the design optimum {opt:.6g} "
                     "(design_opt.json): adopt the optimum in sources.csv, or rerun optimize_design if the model changed")
     an = _json(h.ws / "analysis.json", {}) or {}
-    if "a22_ranking" not in an:
+    if "ideal_plant_cost" not in (an.get("a22_ranking") or {}):
         errs.append("rerun run_analysis (A22 near-tie ranking missing)")
     return errs
 
@@ -394,15 +522,20 @@ def report_lines(ws):
     rk = an.get("a22_ranking") or {}
     if not rk.get("leading_group"):
         return []
-    L = ["## Leading group (A22)", "",
-         f"Catalysts within {100 * rk['tie_rel']:.0f} % of the cheapest plant cost ({rk['cheapest_cost']} USD/t): "
-         f"{rk['leading_group_size']} of {rk['n_catalysts']}; records near equilibrium (lower bounds, not ranked): "
-         f"{rk['n_saturated']} of {rk['n_costed']}. Catalyst share of the reference cost: {rk.get('reference_catalyst_share')}.", ""]
-    L += ["| catalyst | paper | T (°C) | cost (USD/t) | catalyst share |", "|---|---|---|---|---|"]
-    L += [f"| {g['catalyst']} | {g['paper']} | {g['T_C']} | {g['cost']} | {g['catalyst_share']} |" for g in rk["leading_group"][:15]]
+    L = ["## Leading group (A22, catalyst-dependent cost)", "",
+         f"Catalyst-dependent cost = plant cost minus the plant cost with an ideal catalyst ({rk.get('ideal_plant_cost')} "
+         f"USD/t at the same design). Best catalyst: {rk.get('best_catalyst_dependent')} USD/t "
+         f"({100 * (rk.get('catalyst_dependent_share_of_cost') or 0):.3g} % of its plant cost); median catalyst "
+         f"{rk.get('catalyst_dependent_median')} USD/t. Leading group (within {100 * rk['tie_rel']:.0f} % of the best "
+         f"catalyst-dependent cost): {rk['leading_group_size']} of {rk['n_catalysts']}; records near equilibrium (lower "
+         f"bounds, not ranked): {rk['n_saturated']} of {rk['n_costed']}.", ""]
+    L += ["| catalyst | paper | T (°C) | catalyst-dependent (USD/t) | plant cost (USD/t) |", "|---|---|---|---|---|"]
+    L += [f"| {g['catalyst']} | {g['paper']} | {g['T_C']} | {g.get('catalyst_dependent')} | {g['cost']} |"
+          for g in rk["leading_group"][:15]]
     ru = rk.get("runner_up_outside")
     if ru:
-        L += ["", f"First catalyst outside the group: {ru['catalyst']} ({ru['paper']}) at {ru['cost']} USD/t."]
+        L += ["", f"First catalyst outside the group: {ru['catalyst']} ({ru['paper']}), catalyst-dependent "
+                  f"{ru.get('catalyst_dependent')} USD/t."]
     return L + [""]
 
 
@@ -430,7 +563,10 @@ the feed pressure, and the task card. kinetics_fit.py (read-only, in the workspa
 integral records, apparent_Ea(rec, default, x_eq=f) fitted on the paper's own temperature series, and
 nearest_record(rec, T_plant) to anchor a catalyst on its measurement nearest the plant. Records near equilibrium (X >= 0.9 X_eq) are lower bounds and are not ranked.
 Design choices (temperatures, pressures, recoveries, splits, conversions) are type=design and set by optimize_design;
-finish needs the reference within 1 % of the design optimum. The ranking result is the leading group (catalysts within
-1 % of the cheapest), not a single catalyst. Review: answer major issues by fixing or rejecting with evidence; minor
+finish needs the reference within 1 % of the design optimum. Ranking is on the catalyst-dependent cost (plant cost minus
+the plant cost with an ideal catalyst at the same design); the result is the leading group (within 10 % of the best
+catalyst-dependent cost), not a single catalyst. Review: answer major issues by fixing or rejecting with evidence; minor
 issues may be deferred with a one-line reason; a missing direct validation of an extrapolation is not a defect when the
-extrapolation and its bounds are stated."""
+extrapolation and its bounds are stated.
+
+""" + RECOMMENDED
