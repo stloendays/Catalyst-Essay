@@ -104,3 +104,28 @@ ringed red, laboratory best ringed blue, named in the key), b industrial rank of
 The ideal-catalyst plant is the lowest of the ideal versions of the reference and the 20 cheapest records, so it is a
 floor; a catalyst already at the floor has a catalyst-dependent cost of 0 (methanation: the cheapest Ni catalyst has
 S = 1 and its activity does not move the equilibrium-limited plant).
+
+## Additions after the d2 development builds started (2026-11-27 night)
+
+- **Capital program** `capex_fixed.py`: the harness sizes every unit from the model's physics fields and prices it with
+  the Turton bare-module correlations of `unitops_equipment` (CEPCI 2023; grass roots 1.18 sum C_BM + 0.50 sum C_BM base;
+  CRF 8 %/20 y + 4 % fixed O&M); columns as shell + sieve trays; units above a correlation range split into parallel
+  units. Every harness model load wraps plant_cost/reference. Priceable units without sizing fields fail check_model
+  (`capital_sizing`). nh3dec A21 r1b/r2/r3 capital 139/149/272 -> 410/397/407 USD/t.
+- **Spend** `cost_model.py`: list price per model with cached input (gpt-5.6-sol 5/0.5/30, gpt-5.6-luna 0.2/0.02/1.2
+  USD per M tokens; OpenAI standard tier, checked 2026-11-27); screening counted as luna; cached input recorded for every
+  category. Past runs cost about half of the flat value (agent input 61-69 % cached). Cap 40 USD, feedback stop 7.5 USD.
+- **Energy ledger**: purchased heat only in heating units; parts.energy = ledger at the price table (final
+  electricity, purchased fuel); the fuel policy counts purchased heat in any unit.
+- **Literature pool** `a22_select.py`: one candidate pool and one screening decision per paper across the builds of
+  a reaction (held-out sources filtered). The replicate report states the paper/catalyst overlap and why the plant-level
+  result is separated from it (cross-evaluation, ranking on pooled records).
+- **Impact map** `a22_impact.py` (user's attention specification): after check_model passes, part shares, elasticities
+  E = (C(1.1p) - C(0.9p)) / (0.2 C) (temperatures +-1 %), ranking movers, catalyst-dependent share; HIGH (|E| >= 0.1 or
+  moves the ranking) needs a source or type=design; LOW may take a typical value; one line after every turn and in
+  run_state; the critic fails only HIGH items; literature tools close when the catalyst-dependent share < 1 % and the
+  leading group is set. Debts below 1 % are kept by the harness; answers carry over while the swing holds.
+- Canonical design settings with a range must act on the plant.
+
+validate_a22 19/19, acceptance 23/23. These were checked by replay on finished workspaces, not by a full development
+build.

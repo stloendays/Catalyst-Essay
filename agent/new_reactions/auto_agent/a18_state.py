@@ -18,7 +18,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-FEEDBACK_USD_LIMIT = 15.0
+FEEDBACK_USD_LIMIT = 7.5   # A22: list price with cached input (cost_model.py) counts about half of the flat gpt-5.5 basis; 7.5 here = the 15 USD of A18-A21
 UNCHANGED_ITERATIONS = 3
 ITERATION_TOOLS = ("check_model", "assess_assumptions", "request_critique", "check_atomic")
 UPDATE_TOOLS = ("check_model", "replace_function", "check_atomic", "set_stage", "assess_assumptions", "request_critique",
@@ -355,7 +355,7 @@ def stop_reason(h, usd_of):
                 else "feedback complete: only the deterministic analysis tools remain")
     spent = feedback_usd(h, usd_of)
     if spent > FEEDBACK_USD_LIMIT:
-        return f"feedback stage spend {spent:.2f} USD above the {FEEDBACK_USD_LIMIT:.0f} USD limit"
+        return f"feedback stage spend {spent:.2f} USD above the {FEEDBACK_USD_LIMIT:g} USD limit"
     return None
 
 
