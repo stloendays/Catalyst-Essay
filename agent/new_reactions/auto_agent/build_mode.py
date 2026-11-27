@@ -313,10 +313,10 @@ A17_TOOLS = [
 
 
 def usd_of(tok):
-    """Spend at the gpt-5.5 list price (5 USD per M input, 30 per M output) over agent, extraction, critic and (A15)
-    web-search requests; one formula for the spend cap, ledger.json and stage_ledger.csv."""
-    return (sum(tok.get(k + "_in", 0) for k in ("agent", "extract", "critic", "search")) * 5
-            + sum(tok.get(k + "_out", 0) for k in ("agent", "extract", "critic", "search")) * 30) / 1e6
+    """Spend at list price per model with cached input (A22, cost_model.py): one formula for the spend cap, ledger.json
+    and stage_ledger.csv. The pre-A22 flat gpt-5.5 basis is cost_model.usd_flat_gpt55."""
+    import cost_model
+    return cost_model.usd(tok)
 BUILD_TOOLS += [
     _tool("optimize_design", "Deterministic bounded design search; writes design_opt.json without editing inputs."),
     _tool("record_decision", "Record a modeling choice and alternatives with evidence.",
@@ -376,7 +376,8 @@ class BuildMixin:
         self.stage_rows.append(dict(stage=self.stage, start=datetime.fromtimestamp(self.stage_t0).isoformat(timespec="seconds"),
                                     wall_s=round(now - self.stage_t0 - stage_wait, 1), wait_s=round(stage_wait, 1), agent_in=d["agent_in"], agent_out=d["agent_out"],
                                     extract_in=d["extract_in"], extract_out=d["extract_out"], critic_in=d.get("critic_in", 0), critic_out=d.get("critic_out", 0),
-                                    search_in=d.get("search_in", 0), search_out=d.get("search_out", 0), usd_gpt55=round(usd, 3)))
+                                    search_in=d.get("search_in", 0), search_out=d.get("search_out", 0),
+                                    usd_gpt55=round(__import__("cost_model").usd_flat_gpt55(d), 3), usd_list=round(usd, 3)))
         with open(self.ws / "stage_ledger.csv", "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, list(self.stage_rows[0]))
             w.writeheader()
@@ -423,8 +424,8 @@ class BuildMixin:
         out, text, final = self.respond([{"role": "user", "content": query}], SEARCH_INSTRUCTIONS, [{"type": "web_search"}],
                                         effort="low", schema=SEARCH_SCHEMA)
         u = getattr(final, "usage", None)
-        for k, v in (("search_in", getattr(u, "input_tokens", 0)), ("search_out", getattr(u, "output_tokens", 0)), ("search_calls", 1)):
-            self.tok[k] = self.tok.get(k, 0) + (v or 0)
+        import cost_model
+        cost_model.add_usage(self.tok, "search", u)          # A22: cached input recorded
         actions = [str(getattr(o, "action", "")) for o in out if getattr(o, "type", "") == "web_search_call"]
         try:
             sources = json.loads(text).get("sources", [])
@@ -758,6 +759,9 @@ class BuildMixin:
             sys.modules.pop("atomic", None)
             if prior is not None:
                 sys.modules["atomic"] = prior
+        if a22_on(self):                       # A22: capital from the fixed program (capex_fixed.py)
+            import a22
+            a22.wrap_model(mod, self.ws)
         return mod
 
     def _records(self):
@@ -975,7 +979,9 @@ class BuildMixin:
                         src_fail.append(f"{row.get('parameter')}: {typ} without URL/DOI or exact location")
                 elif typ == "assumption":
                     if not (row.get("low") or "").strip() or not (row.get("high") or "").strip():
-                        src_fail.append(f"{row.get('parameter')}: assumption without low/high")
+                        import a22_impact          # A22: a LOW-impact parameter may take a typical value with a note
+                        if not (a22_on(self) and a22_impact.is_low(self.ws, row.get("parameter"))):
+                            src_fail.append(f"{row.get('parameter')}: assumption without low/high")
                 elif (typ == "design" and design_opt.enabled(self)) or (typ == "design_int" and registry.enabled(self)):
                     pass
                 elif typ == "price_table" and self._is_v3():
@@ -1032,6 +1038,13 @@ class BuildMixin:
         if self.build_version >= "V3.3.1":
             write_ledgers(self.ws, ref)
         (self.ws / "model_check.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
+        if a22_on(self) and res.get("passed"):  # A22: impact map (cost shares, elasticities, ranking movers)
+            try:
+                import a22_impact
+                a22_impact.compute(self.ws, m, ref, recs)
+                res["impact_map"] = a22_impact.summary(self.ws)
+            except Exception as e:  # noqa: BLE001
+                res["impact_map"] = f"impact map could not be computed: {type(e).__name__}: {str(e)[:200]}"
         if a20_on(self):                       # A20: program checks P1-P6 (review_checks.json); they do not fail the gate
             try:
                 res["review_checks"] = a20.summary(a20.program_checks(self, ref, recs))
@@ -1244,6 +1257,9 @@ class BuildMixin:
                 if previous.get("input_fingerprint") == self._fingerprint() and prior.get("status") == "kept_as_uncertainty":
                     x.update({k: prior[k] for k in ("status", "note", "evidence")})
                 items.append(x)
+        if a22_on(self):                       # A22: value-of-information focus on the debts
+            import a22
+            items = a22.focus_debts(items, previous.get("items", []))
         evhash = hashlib.sha256((self.ws / "sources.csv").read_bytes() + (self.ws / "basis.json").read_bytes()).hexdigest()
         result = dict(input_fingerprint=self._fingerprint(), evidence_fingerprint=evhash,
                       previous_evidence_fingerprint=previous.get("evidence_fingerprint"), reference=base, items=items, probes=probes,
@@ -1290,6 +1306,8 @@ class BuildMixin:
                 raise ValueError("critic stream ended without a completed response")
             return done
         response = router.call(call)
+        det = getattr(response.usage, "input_tokens_details", None)      # A22: cached input of the critic recorded
+        self.tok["critic_cached_in"] = self.tok.get("critic_cached_in", 0) + ((getattr(det, "cached_tokens", 0) or 0) if det else 0)
         return json.loads(response.output_text), response.usage.input_tokens, response.usage.output_tokens
 
     def b_request_critique(self):
@@ -1436,7 +1454,12 @@ class BuildMixin:
     def b_run_sensitivity(self):
         if not (self.ws / "analysis.json").exists():
             return "refused: run_analysis first"
-        return json.dumps(run_sensitivity(self), default=str)
+        res = run_sensitivity(self)
+        if a22_on(self):                       # A22: value-of-information priority list
+            import a22
+            res["focus"] = a22.focus(res)
+            (self.ws / "focus.json").write_text(json.dumps(res["focus"], indent=1, default=str), encoding="utf-8")
+        return json.dumps(res, default=str)
 
     def b_check_atomic(self):
         try:

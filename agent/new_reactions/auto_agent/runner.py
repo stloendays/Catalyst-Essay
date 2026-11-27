@@ -182,7 +182,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                    tokens_total=sum(v for k, v in self.tok.items() if "calls" not in k and "cached" not in k),
                    tool_seconds={k: round(v, 1) for k, v in self.tool_time.items()},
                    reveal_budget=getattr(self, "budget", None), reveal_spent=getattr(self, "spent", None),
-                   usd_cap=self.max_usd, usd_equivalent_at_gpt55_list_price=round(usd_of(self.tok), 2))
+                   usd_cap=self.max_usd, usd_list_price=round(usd_of(self.tok), 2),
+                   usd_basis=__import__("cost_model").BASIS,
+                   usd_equivalent_at_gpt55_list_price=round(__import__("cost_model").usd_flat_gpt55(self.tok), 2))
         if self.build and a18_on(self):          # A18: why the run ended
             led["stop_reason"] = getattr(self, "stop_reason", None)
             led["feedback_usd"] = round(a18_state.feedback_usd(self, usd_of), 2)
@@ -484,10 +486,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                   "One record per catalyst x condition measured in this paper. Fields:\n" + field_doc + "\n\n" + instructions)
         t = time.time()
         _, text, final = self.respond([{"role": "user", "content": content}], sysmsg, None, effort="medium", schema=schema)
-        u = final.usage
-        self.tok["extract_in"] += u.input_tokens
-        self.tok["extract_out"] += u.output_tokens
-        self.tok["extract_calls"] += 1
+        import cost_model
+        cost_model.add_usage(self.tok, "extract", final.usage)   # A22: cached input recorded
         try:
             data = json.loads(text)
         except json.JSONDecodeError:
@@ -730,6 +730,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")
+                elif (self.build and c.name in __import__("a22_impact").LIT_TOOLS and __import__("a22").a22_on(self)
+                      and __import__("a22_impact").literature_saturated(self.ws)):
+                    out_s = __import__("a22_impact").literature_saturated(self.ws)     # A22: literature depth by impact
                 elif c.name == "finish" and self.build and finish_errors(self):
                     out_s = "NOT FINISHED: " + json.dumps(finish_errors(self))
                 elif c.name == "finish" and self.full and not self.lean and not self.build and critic_rounds < 2:
@@ -783,6 +786,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 self.log({"turn": turn, "tool": c.name, "args": short, "seconds": round(dt, 1), "output": out_s[:800]})
                 if self.build and a18_on(self):
                     a18_state.after_tool(self, c.name)   # A18: run_state.json and feedback iterations
+            if self.build and calls and __import__("a22").a22_on(self):     # A22: the impact map after every turn
+                line = __import__("a22_impact").summary(self.ws)
+                if line and items and items[-1].get("type") == "function_call_output":
+                    items[-1]["output"] = items[-1]["output"] + "\n" + line
             brief = getattr(self, "pending_brief", None)
             if brief:                              # A16/A17: common problems + library card, outside the tool-output cut
                 items.append({"role": "user", "content": brief})

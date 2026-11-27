@@ -27,6 +27,7 @@ def main(src, out):
     m = importlib.util.module_from_spec(spec)
     sys.modules["model"] = m
     spec.loader.exec_module(m)
+    a22.wrap_model(m, out)   # A22: fixed capital program
     import pandas as pd
     ref = m.reference()
     recs = a22_replay.records(out)

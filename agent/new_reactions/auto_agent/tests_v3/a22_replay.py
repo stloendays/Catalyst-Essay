@@ -15,6 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import registry, interfaces, unitops_equipment  # noqa: E401,E402,F401  harness modules before any workspace
 import a22  # noqa: E402
 
 
@@ -57,6 +58,7 @@ def replay(src, card=None):
         m = importlib.util.module_from_spec(spec)
         sys.modules["model"] = m
         spec.loader.exec_module(m)
+        a22.wrap_model(m, ws)   # A22: fixed capital program
         ref = m.reference()
         recs = records(ws)
         res = dict(run=src.name, reference_cost=round(ref["cost_usd_per_t"], 2), n_records=len(recs))

@@ -103,7 +103,12 @@ class FullMixin:
             for r in new:
                 w.writerow(dict(r, screened="", include="", confidence="", reason=""))
         short = [dict(doi=r["doi"], year=r["year"], title=(r["title"] or "")[:110], cites=r["cites"], has_pdf=r["has_pdf"]) for r in out]
-        return json.dumps(dict(new=len(new), total_candidates=len(have) + len(new), results=short[:40]), ensure_ascii=False)
+        res = dict(new=len(new), total_candidates=len(have) + len(new), results=short[:40])
+        import a22
+        if getattr(self, "build", None) and a22.a22_on(self):     # A22: shared literature pool of this reaction
+            import a22_select
+            res["pooled_from_earlier_builds"] = a22_select.after_search(self, out)
+        return json.dumps(res, ensure_ascii=False)
 
     def f_screen_papers(self, criteria):
         p = self.ws / "candidates.csv"
@@ -116,6 +121,13 @@ class FullMixin:
                                                 "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                                                 "reason": {"type": "string"}}}}}}
         res = {}
+        import a22
+        pooled = getattr(self, "build", None) and a22.a22_on(self)
+        if pooled:                           # A22: one screening decision per paper across the builds of a reaction
+            import a22_select
+            res.update(a22_select.screened_before(self, todo))
+            todo = [r for r in todo if r["doi"] not in res]
+        new_dec = {}
         for i in range(0, len(todo), 40):
             batch = todo[i:i + 40]
             text = "\n\n".join(f"DOI: {r['doi']}\nTitle: {r['title']}\nAbstract: {r['abstract'] or '(none)'}" for r in batch)
@@ -125,10 +137,13 @@ class FullMixin:
                                               " Without an abstract decide from the title with confidence 'low'. One item per DOI.",
                                               None, effort="low", schema=schema,
                                               model=a21.SCREEN_MODEL if a21.a21_on(self) else None)   # A21: L1 model
-            self.tok["extract_in"] += final.usage.input_tokens
-            self.tok["extract_out"] += final.usage.output_tokens
+            import cost_model                    # A22: screening is priced at the model that served it
+            cost_model.add_usage(self.tok, "screen" if a21.a21_on(self) else "extract", final.usage)
             for it in json.loads(out_text)["items"]:
                 res[it["doi"]] = it
+                new_dec[it["doi"]] = it
+        if pooled:
+            a22_select.record_screening(self, new_dec)
         for r in rows:
             if r["doi"] in res:
                 it = res[r["doi"]]

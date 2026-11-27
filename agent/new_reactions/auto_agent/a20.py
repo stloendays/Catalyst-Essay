@@ -507,6 +507,10 @@ def request_critique(h):
         if f.exists():
             payload[name] = f.read_text(encoding="utf-8", errors="replace")[:lim]
     import a21
+    import a22
+    if a22.a22_on(h):                           # A22: the impact map: the reviewer fails only HIGH items
+        import a22_impact
+        payload["impact_map"] = a22_impact.critic_view(h.ws)
     if a21.a21_on(h):                           # A21: source weights of the papers
         payload["paper_weights"] = {k: dict(weight=v.get("weight"), classic=v.get("classic"), venue=v.get("venue"),
                                             year=v.get("year")) for k, v in (_json(h.ws / "paper_weights.json", {}) or {}).items()}

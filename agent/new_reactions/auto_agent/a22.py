@@ -138,11 +138,8 @@ def card_failures(card, out):
         fails.append(f"task card: capacity_t_per_y {cap} != {card['capacity_t_per_y']}")
     if card.get("purchased_fuel") == "not_allowed":
         for u in (out.get("physics") or {}).get("units", []):
-            bought = float(u.get("purchased_energy_GJ_per_t") or 0)
-            power = float(u.get("power_GJ_per_t") or u.get("electricity_GJ_per_t") or 0)
-            fired = (str(u.get("type", "")).lower() in FIRED_TYPES or u.get("service") == "heating"
-                     or any(w in str(u.get("name", "")).lower() for w in ("furnace", "fired", "boiler", "burner")))
-            if fired and u.get("service") != "cooling" and bought > 1e-9 and power <= 1e-12:
+            bought = _thermal_purchase(u)       # any unit: purchased energy that is neither electricity nor cooling
+            if bought > 1e-9:
                 fails.append(f"task card: {u.get('name')} buys {bought:.3g} GJ/t of fuel or heat; purchased fuel is not "
                              "allowed (heat from off-gas, feed burned as fuel and counted in the feed, recovered heat or "
                              "electricity)")
@@ -438,6 +435,31 @@ def envelope_failures(rows, m, ref, recs):
         if vals and (min(vals) < lo - 1e-12 or max(vals) > hi + 1e-12):
             fails.append(f"{key}: low/value/high {vals} outside the general range [{lo:.4g}, {hi:.4g}] "
                          "(A22 envelope; a measured/published source may set a wider range)")
+    # a canonical setting declared with a range must act on the plant (declared but unused is a silent fixed value)
+    for c in CANON:
+        row = by.get(c)
+        if not row or c not in m.PARAMS or (row.get("type") or "").strip().lower() != "design":
+            continue
+        try:
+            lo, hi = float(row["low"]), float(row["high"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if hi - lo <= 1e-12 * max(1.0, abs(hi)):
+            continue
+        old = m.PARAMS[c]
+        try:
+            costs = []
+            for v in (lo, hi):
+                m.PARAMS[c] = v
+                try:
+                    costs.append(float(m.reference()["cost_usd_per_t"]))
+                except Exception:  # noqa: BLE001
+                    costs.append(None)
+        finally:
+            m.PARAMS[c] = old
+        if None not in costs and abs(costs[0] - costs[1]) <= 1e-9 * abs(costs[0]):
+            fails.append(f"{c}: moving it over its range [{lo:g}, {hi:g}] does not change the reference cost; the model "
+                         "must read it from PARAMS where the plant uses it (or declare low = value = high)")
     try:
         T, P = (ref.get("operating") or {}).get("T_K"), (ref.get("operating") or {}).get("P_bar")
         X = (ref.get("operating") or {}).get("per_pass_conversion")
@@ -451,11 +473,132 @@ def envelope_failures(rows, m, ref, recs):
     return fails
 
 
+def hours(ws):
+    card = _json(Path(ws) / CARD_FILE) or {}
+    return float(card.get("operating_hours_per_y") or 8000.0)
+
+
+def wrap_model(m, ws):
+    """A22: capital of every plant_cost / reference output from the fixed program (capex_fixed.py)."""
+    import capex_fixed
+    return capex_fixed.wrap(m, hours(ws))
+
+
+HEAT_TYPES = ("furnace", "fired_heater", "heater", "boiler", "regenerator")
+ENERGY_TOL = (0.05, 0.5)        # relative, absolute USD/t
+
+
+def _thermal_purchase(u):
+    """Purchased energy of a unit that is not electricity: GJ/t."""
+    bought = float(u.get("purchased_energy_GJ_per_t") or 0)
+    power = float(u.get("power_GJ_per_t") or u.get("electricity_GJ_per_t") or 0)
+    cooling = u.get("service") == "cooling" or float(u.get("cooling_duty_GJ_per_t") or 0) > 0
+    return 0.0 if (bought <= 1e-9 or power > 1e-12 or cooling) else bought
+
+
+def energy_failures(out, ws):
+    """Purchased heat sits in a heating unit; the energy part prices the energy ledger at the price table."""
+    fails = []
+    units = (out.get("physics") or {}).get("units", [])
+    for u in units:
+        t = _thermal_purchase(u)
+        typ = str(u.get("type", "")).lower()
+        if t > 1e-9 and typ not in HEAT_TYPES and u.get("boundary_role") not in ("utilities",):
+            fails.append(f"{u.get('name')} ({typ}) buys {t:.3g} GJ/t of heat: purchased heat belongs to a fired heater, "
+                         "boiler or utility unit (type furnace/heater/boiler), not to a heat exchanger or process unit")
+    pr = (_json(Path(ws) / "prices.json", {}) or {}).get("prices") or {}
+
+    def price(*names):
+        for n in names:
+            v = pr.get(n)
+            if isinstance(v, dict) and isinstance(v.get("value"), (int, float)):
+                return float(v["value"]), str(v.get("unit", ""))
+        return None, ""
+    pe, ue = price("electricity")
+    pf, uf = price("natural_gas", "fuel_gas")
+    if pe is None or pf is None:
+        return fails
+    pe_gj = pe / 3.6 if "mwh" in ue.lower() else pe / 0.0036 if "kwh" in ue.lower() else pe
+    elec = sum(float(u.get("power_GJ_per_t") or u.get("electricity_GJ_per_t") or 0) for u in units)
+    heat = sum(_thermal_purchase(u) for u in units)
+    expect = elec * pe_gj + heat * pf
+    got = float((out.get("parts") or {}).get("energy") or 0)
+    if expect > 0 and abs(got - expect) > max(ENERGY_TOL[0] * expect, ENERGY_TOL[1]):
+        fails.append(f"parts.energy {got:.4g} USD/t differs from the energy ledger priced at the price table "
+                     f"({elec:.4g} GJ/t electricity x {pe_gj:.4g} USD/GJ + {heat:.4g} GJ/t purchased heat x {pf:.4g} USD/GJ "
+                     f"= {expect:.4g} USD/t): price final electricity (power, not primary energy) and purchased fuel once; "
+                     "report an energy item that is neither (steam, refrigeration) in its unit's power or purchased fields")
+    return fails
+
+
+# Attention rule (user 2026-11-27: use the agent's strengths, no over-defence, spend tokens where they change the result).
+# Value of information of an item = V = |C(high) - C(low)| / C_ref over its stated range (sensitivity / assumption probe).
+VOI_ACT, VOI_NOTE = 5.0, 1.0      # % of the reference cost: >= 5 act (evidence or model work), 1-5 one check, < 1 accept
+OUT_OF_RANGE_PCT = 1e4           # a swing above 100 x the reference: the model fails inside the stated range
+
+
+def tier(swing_pct, ranking_changes=False):
+    if swing_pct is None:
+        return "check"
+    if swing_pct >= OUT_OF_RANGE_PCT:
+        return "model_breaks"
+    if swing_pct >= VOI_ACT or ranking_changes:
+        return "act"
+    return "check" if swing_pct >= VOI_NOTE else "accept"
+
+
+def focus(sens):
+    """Priority list from sensitivity.json: largest value of information first; < 1 % items are summarised, not listed."""
+    rows = []
+    for p in sens.get("parameters", []) or []:
+        sw = p.get("cost_swing_pct")
+        ch = bool(p.get("cheapest_changes")) or (p.get("min_spearman") is not None and p["min_spearman"] < 0.9)
+        rows.append(dict(parameter=p.get("parameter"), cost_swing_pct=sw, ranking_changes=ch, tier=tier(sw, ch)))
+    order = {"model_breaks": 0, "act": 1, "check": 2, "accept": 3}
+    rows.sort(key=lambda r: (order[r["tier"]], -(r["cost_swing_pct"] or 0)))
+    return dict(rule="V = |C(high) - C(low)| / C_ref over the stated range: >= 5 % or a changed ranking -> act (evidence "
+                     "or model work); 1-5 % -> one check; < 1 % -> accepted as a stated uncertainty, no turn needed; "
+                     "> 100 x C_ref -> the model fails inside the stated range: fix the model or narrow the range with "
+                     "evidence",
+                items=[r for r in rows if r["tier"] != "accept"][:12],
+                accepted=sum(1 for r in rows if r["tier"] == "accept"))
+
+
+def focus_debts(items, previous_items):
+    """Evidence-debt items below the 1 % value-of-information threshold are kept as stated uncertainties by the
+    harness; an item answered before keeps its answer while its cost swing stays within 20 % (relative) of the swing it
+    was answered at, so a model edit does not reopen every answered item."""
+    prev = {x.get("item"): x for x in previous_items or []}
+    for x in items:
+        if x.get("status") != "open":
+            continue
+        sw = float(x.get("cost_swing_pct") or 0)
+        p = prev.get(x.get("item"))
+        if p and p.get("status") in ("kept_as_uncertainty", "narrowed"):
+            psw = float(p.get("cost_swing_pct") or 0)
+            if abs(sw - psw) <= max(0.2 * abs(psw), 0.5):
+                x.update({k: p[k] for k in ("status", "note", "evidence") if k in p})
+                x["carried_over"] = True
+                continue
+        if sw < VOI_NOTE:
+            x.update(status="kept_as_uncertainty", carried_over=False,
+                     note=f"A22 focus: cost swing {sw:.2f} % of the reference over the stated range is below the 1 % "
+                          "value-of-information threshold; kept as a stated uncertainty",
+                     evidence="assess_assumptions probe (harness)")
+        elif sw >= OUT_OF_RANGE_PCT:
+            x["note"] = ("the model fails inside the stated range (cost swing above 100 x the reference): fix the model "
+                         "or narrow the range with evidence")
+    return items
+
+
 def check(h, m, ref, recs):
     """All A22 gate failures for check_model: {name: [messages]}."""
     import csv
     card = _json(h.ws / CARD_FILE)
     out = {"module_outputs": module_output_failures(h.ws), "separator_pressure": separator_failures(ref),
+           "capital_sizing": list((ref.get("capex_program") or {}).get("unsized") or []),
+           "high_impact_sources": __import__("a22_impact").high_assumptions(h.ws),
+           "energy_ledger": energy_failures(ref, h.ws),
            "task_card": card_failures(card, ref) + basis_failures(card, _json(h.ws / "basis.json", {}) or {})}
     live, spread = transfer_failures(m, recs, ref)
     out["activity_transfer"], out["transfer_spread"] = live, spread
@@ -544,6 +687,8 @@ def finish_errors(h):
     if opt and rc and rc > opt * (1 + OPT_REL):
         errs.append(f"reference cost {rc:.6g} is more than {100 * OPT_REL:.0f} % above the design optimum {opt:.6g} "
                     "(design_opt.json): adopt the optimum in sources.csv, or rerun optimize_design if the model changed")
+    import a22_impact
+    errs += a22_impact.high_assumptions(h.ws)
     an = _json(h.ws / "analysis.json", {}) or {}
     if "ideal_plant_cost" not in (an.get("a22_ranking") or {}):
         errs.append("rerun run_analysis (A22 near-tie ranking missing)")
@@ -582,7 +727,8 @@ CHECKLIST_C3 = ("C3", "Kinetics and extrapolation: the rate law and its paramete
                 "and the report does not bound its conclusion accordingly.")
 CRITIC_ADD = """
 Grade by consequence (A22): fail an item only for a defect that could change physical feasibility, the reference cost
-by more than about 1 %, the leading group of catalysts, or a main conclusion. Missing direct validation at the plant
+by more than about 1 %, the leading group of catalysts, or a main conclusion. 'impact_map' lists the HIGH parameters
+(elasticity |E| >= 0.1 or moving the ranking) and HIGH cost parts: a remark on anything else goes to notes. Missing direct validation at the plant
 condition, small deviations and wording go to notes. Do not ask for experiments or data that the literature does not
 contain."""
 
@@ -604,5 +750,22 @@ reference) and counterfactual contribution (Shapley split of a catalyst's cost d
 computes all three and draws the cost-breakdown and ranking figures; quote them by these names in the report. Review: answer major issues by fixing or rejecting with evidence; minor
 issues may be deferred with a one-line reason; a missing direct validation of an extrapolation is not a defect when the
 extrapolation and its bounds are stated.
+
+Impact map (after check_model passes; impact_map.json, run_state.json, one line after every turn): cost-part shares,
+elasticity E = (C(1.1 p) - C(0.9 p)) / (0.2 C) of every parameter, the parameters that move the ranking. HIGH (|E| >= 0.1
+or moves the ranking): measured/published source, or type=design (optimised); LOW: a typical value with a one-line note
+is enough (no low/high). Take review issues in map order. When the catalyst-dependent cost is below 1 % and the leading
+group is set, the literature tools are closed: more papers cannot change the result.
+Attention rule (value of information): V = |C(high) - C(low)| / C_ref of an item over its stated range, as
+run_sensitivity and assess_assumptions report it (focus.json lists the items in order). V >= 5 % or a changed ranking:
+worth evidence or model work; 1-5 %: one check; < 1 %: the harness keeps it as a stated uncertainty, do not spend turns
+on it; a swing above 100 x C_ref means the model breaks inside the range: fix that first. check_model gates come before
+everything. Prefer one decisive calculation to many small reads, and short report text to caveats: state the result and
+the numbers that bound it.
+Capital is computed by the harness (capex_fixed.py): it sizes every unit from your physics fields (compressor/pump
+power_GJ_per_t; heater duty; exchanger duty; reactor catalyst_kg or inlet_kmol_per_t; separation feed {kmol_per_t,
+P_bar}; columns also stages and reflux_ratio) and prices it with Turton correlations; do not spend turns on capital
+shares or plant totals. Purchased heat belongs to a heater/boiler unit; parts.energy is the ledger priced at the price
+table (final electricity, purchased fuel).
 
 """ + RECOMMENDED

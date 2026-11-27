@@ -98,6 +98,9 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
     m = importlib.util.module_from_spec(spec)
     with contextlib.redirect_stdout(io.StringIO()):
         spec.loader.exec_module(m)
+    if (ws / 'task_card.json').exists():         # A22: capital from the fixed program, as check_model sees it
+        import a22
+        a22.wrap_model(m, ws)
     if hybrid:
         config = getattr(m, 'CANDIDATES', {}).get(candidate) if candidate is not None else {}
         if not isinstance(config, dict):

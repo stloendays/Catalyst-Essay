@@ -82,6 +82,7 @@ def worker(model_ws, settings_json, record_dirs):
     m = importlib.util.module_from_spec(spec)
     sys.modules["model"] = m
     spec.loader.exec_module(m)
+    a22.wrap_model(m, ws)   # A22: fixed capital program
     smap = setting_map(m)
     own = {c: m.PARAMS[ks[0]] for c, ks in smap.items()}
     base = dict(m.PARAMS)
@@ -274,6 +275,8 @@ def compare(out_dir, runs):
             cs = sorted(x["cost"] for x in (second[i].get("own_costs") or {}).get(str(rd), [])
                         if x["cost"] is not None and not x["saturated"])
             doc["cross_own_setting"][i][rd.name] = round(cs[len(cs) // 2], 2) if cs else None
+    import a22_select
+    doc["selection_overlap"] = a22_select.overlap(runs)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "replicates.json").write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
@@ -351,6 +354,18 @@ def markdown(doc):
         L += [f"| {k} | {v['common_catalysts']} | {_f(v['spearman'], 3)} | {_f(v.get('top5_overlap'))} | "
               f"{_f(v.get('top10_overlap'))} | {_f(v['leading_jaccard'], 3)} | {v['leading_sizes']} |"
               for k, v in a["pairs"].items()]
+    so2 = doc.get("selection_overlap") or {}
+    if so2:
+        L += ["", "## Literature selection: overlap between builds", "",
+              "Which papers a build finds decides which catalysts it can compare; the plant model decides what each one "
+              "costs. The two are separated here: the cross-evaluation below costs every model on every build's records "
+              "(a flat row = the records do not move that model's plant), and the ranking above on the same pooled "
+              "records shows how far the models agree when they see the same catalysts. A22 builds of one reaction "
+              "share one literature pool and one screening decision per paper (a22_select.py), so later builds start from "
+              "what earlier builds found.", "",
+              "| pair | papers | common papers | paper Jaccard | common catalysts | catalyst Jaccard |", "|---|---|---|---|---|---|"]
+        L += [f"| {k} | {v['papers']} | {v['common_papers']} | {v['paper_jaccard']} | {v['common_catalysts']} | "
+              f"{v['catalyst_jaccard']} |" for k, v in so2.items()]
     L += ["", "## Cross-evaluation at the own settings: median record cost, model (row) on records (column)", "",
           "| model \\ records | " + " | ".join(names) + " |", "|---|" + "---|" * len(names)]
     for i, row in doc["cross_own_setting"].items():

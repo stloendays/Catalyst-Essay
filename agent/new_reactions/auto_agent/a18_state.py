@@ -286,6 +286,7 @@ def update(h, event=""):
                          reference_operating=ref.get("operating"),
                          **({"records_costed": an.get("n_usable"), "cheapest": an.get("cheapest"),
                              "below_reference": an.get("below_reference")} if an else {})),
+        impact_map=__import__("a22_impact").summary(ws) or None,
         completed_tasks=completed_tasks(h), unresolved_issues=issues,
         last_iteration_changes=changes or ["no substantive change since the last update"],
         next_action=next_action(h, issues),
