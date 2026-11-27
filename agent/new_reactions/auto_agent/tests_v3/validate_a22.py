@@ -11,6 +11,7 @@
 8 ranking: leading group within 1 %, near-equilibrium records apart; rank_changed only when the groups do not overlap
 9 wiring: amendment A22 stamped; A22 reviewer checklist and instructions; stoichiometric minimum with nu; deferred
   answers; task cards for the five reactions
+11 audit strings, design-search module order, finish without a feasible design point
 10 replay (when the A21 workspaces exist): the two known defects of nh3dec_a21_r1b (silent fallback, no transfer) and
    nh3dec_a21_r2 (PSA product recompressed from the tail pressure, purchased fuel) are caught
 """
@@ -225,6 +226,31 @@ def t9_wiring(tmp):
     assert "a22.install(self, self.build)" in rsrc and '"task_card.json", "kinetics_fit.py"' in rsrc
     for word in ("ammonia", "methanol", "propane", "ruthenium", "PSA "):
         assert word.lower() not in (a22.PROMPT + a22.CRITIC_ADD + a22.CHECKLIST_C3[1]).lower(), word
+
+
+def t11_audit_strings_and_design_search(tmp):
+    """Harness text never matches the holdout audit; the design search loads harness modules before the workspace;
+    finish refuses a design search without a feasible point."""
+    for f in ("runner.py", "a21.py"):
+        assert "catalyst-essay" not in (A / f).read_text(encoding="utf-8"), f
+    rsrc = (A / "runner.py").read_text(encoding="utf-8")
+    assert 'led["named_withheld_sources"]' in rsrc and 'led["holdout_named"]' not in rsrc
+    dsrc = (A / "design_opt.py").read_text(encoding="utf-8")
+    assert dsrc.index("import registry, interfaces, unitops_equipment") < dsrc.index("sys.path.insert(0, str(ws))")
+    bsrc = (A / "build_mode.py").read_text(encoding="utf-8")
+    assert 'shutil.copyfile(HERE / "unitops_equipment.py", self.ws / "unitops_equipment.py")' in bsrc
+    ws = tmp / "w11"
+    ws.mkdir()
+    (ws / "design_opt.json").write_text(json.dumps({"status": "no_feasible_point", "optimum": None,
+                                                    "rejected_points": [{"reason": "x"}]}), encoding="utf-8")
+    (ws / "analysis.json").write_text(json.dumps({"a22_ranking": {}}), encoding="utf-8")
+    errs = a22.finish_errors(H(ws))
+    assert errs and "no feasible point" in errs[0], errs
+    (ws / "design_opt.json").write_text(json.dumps({"status": "ok", "optimum": {"cost_usd_per_t": 100.0}}), encoding="utf-8")
+    (ws / "model_check.json").write_text(json.dumps({"reference": {"cost": 100.5}}), encoding="utf-8")
+    assert a22.finish_errors(H(ws)) == []
+    (ws / "model_check.json").write_text(json.dumps({"reference": {"cost": 102.0}}), encoding="utf-8")
+    assert a22.finish_errors(H(ws))
 
 
 def t10_replay(tmp):

@@ -147,7 +147,7 @@ def venue_citedness(venue, root=None, fetch=True):
     try:
         url = ("https://api.openalex.org/sources?search=" + urllib.parse.quote(venue) +
                "&per-page=5&select=id,display_name,type,summary_stats")
-        data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalyst-essay-agent"}),
+        data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalysis-research-agent"}),
                                                 timeout=30))
         hits = data.get("results") or []
         best = next((s for s in hits if (s.get("display_name") or "").strip().lower() == key), hits[0] if hits else None)
@@ -167,7 +167,7 @@ NO_JOURNAL_SCORE = 0.25      # only repository / preprint copies known: below an
 def _oa_get(path, timeout=30):
     key = os.environ.get("OPENALEX_API_KEY")
     url = OA + path + (("&" if "?" in path else "?") + "api_key=" + urllib.parse.quote(key) if key else "")
-    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalyst-essay-agent"}),
+    return json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalysis-research-agent"}),
                                             timeout=timeout))
 
 

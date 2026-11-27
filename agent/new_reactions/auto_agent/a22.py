@@ -373,6 +373,10 @@ def finish_errors(h):
     d = _json(h.ws / "design_opt.json")
     if d is None:
         return ["run optimize_design and adopt its optimum (A22: the reference plant is at the design optimum)"]
+    if d.get("status") != "ok" or not d.get("optimum"):
+        why = (d.get("rejected_points") or [{}])[0].get("reason", "")[:200]
+        return [f"optimize_design found no feasible point ({d.get('status')}; first rejection: {why}): fix the model or "
+                "the design bounds and rerun optimize_design"]
     opt = (d.get("optimum") or {}).get("cost_usd_per_t")
     mc = _json(h.ws / "model_check.json", {}) or {}
     rc = ((mc.get("reference") or {}).get("cost"))

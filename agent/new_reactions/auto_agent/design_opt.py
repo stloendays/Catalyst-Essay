@@ -90,6 +90,9 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
     low = np.array([float(r['low']) for r in variables])
     high = np.array([float(r['high']) for r in variables])
     x0 = np.array([float(r['value']) for r in variables])
+    # harness modules first: a workspace file with a harness module's name (an agent's compatibility copy of
+    # unitops_equipment, 2026-11-27: every hybrid design search failed on it since A21) must not replace them
+    import registry, interfaces, unitops_equipment  # noqa: E401,F401
     sys.path.insert(0, str(ws))
     spec = importlib.util.spec_from_file_location('design_model', ws / 'model.py')
     m = importlib.util.module_from_spec(spec)

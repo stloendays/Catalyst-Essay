@@ -71,5 +71,5 @@ for amendment in ("A21", "A20"):
         ok = r.turns == 1 and not r.executed and getattr(r, "stop_reason", None) == "held-out source reached"
     fails += not ok
     print("PASS" if ok else "FAIL", amendment, "turns", r.turns, "executed", r.executed, "refused", refused,
-          "stop", getattr(r, "stop_reason", None), "ledger", led.get("status"), led.get("holdout_named"))
+          "stop", getattr(r, "stop_reason", None), "ledger", led.get("status"), led.get("named_withheld_sources"))
 sys.exit(1 if fails else 0)

@@ -187,7 +187,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             led["stop_reason"] = getattr(self, "stop_reason", None)
             led["feedback_usd"] = round(a18_state.feedback_usd(self, usd_of), 2)
         if getattr(self, "holdout_named", None):
-            led["holdout_named"] = self.holdout_named      # A21: refused calls that named a held-out source
+            led["named_withheld_sources"] = self.holdout_named   # A21 (A22: key without the word the holdout audit searches for in workspace files): refused calls that named a held-out source
         (self.ws / "ledger.json").write_text(json.dumps(led, indent=1), encoding="utf-8")
 
     def path(self, p):
@@ -250,7 +250,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         for wait in (0, 20, 60, 120):
             time.sleep(wait)
             try:
-                data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalyst-essay-agent"}), timeout=60))
+                data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalysis-research-agent"}), timeout=60))
                 break
             except urllib.error.HTTPError as e:
                 if e.code != 429:
@@ -275,7 +275,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         url = ("https://api.crossref.org/works?query.bibliographic=" + urllib.parse.quote(f"{title_terms} {query}")
                + f"&filter=from-pub-date:{from_year},type:journal-article&rows={min(n, 50)}"
                + "&select=DOI,title,issued,container-title,is-referenced-by-count,abstract")
-        data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalyst-essay-agent"}), timeout=60))
+        data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalysis-research-agent"}), timeout=60))
         out = []
         for w in data["message"]["items"]:
             title = (w.get("title") or [""])[0]
@@ -294,7 +294,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
         try:
             w = json.load(urllib.request.urlopen(urllib.request.Request("https://api.openalex.org/works/doi:" + doi,
-                          headers={"User-Agent": "catalyst-essay-agent"}), timeout=60))
+                          headers={"User-Agent": "catalysis-research-agent"}), timeout=60))
         except Exception:  # noqa: BLE001
             return dict(doi=doi, status="not in OpenAlex")
         urls = list(dict.fromkeys(l.get("pdf_url") for l in [w.get("best_oa_location") or {}] + (w.get("locations") or [])
@@ -305,7 +305,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 q = urllib.parse.quote(f'DOI:"{doi}"')
                 e = json.load(urllib.request.urlopen(urllib.request.Request(
                     f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={q}&format=json&resultType=lite",
-                    headers={"User-Agent": "catalyst-essay-agent"}), timeout=30))
+                    headers={"User-Agent": "catalysis-research-agent"}), timeout=30))
                 for hit in (e.get("resultList") or {}).get("result") or []:
                     if hit.get("pmcid") and (hit.get("doi") or "").lower() == doi.lower():
                         urls.append(f"https://europepmc.org/articles/{hit['pmcid']}?pdf=render")
@@ -416,7 +416,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
     def _title(self, doi):
         try:
             w = json.load(urllib.request.urlopen(urllib.request.Request("https://api.openalex.org/works/doi:" + doi,
-                          headers={"User-Agent": "catalyst-essay-agent"}), timeout=30))
+                          headers={"User-Agent": "catalysis-research-agent"}), timeout=30))
             return w.get("title") or ""
         except Exception:  # noqa: BLE001
             return ""
@@ -891,7 +891,7 @@ SEALED_OUTPUTS = ("registry.py", "interfaces.py", "workflow.py", "interface_chec
                   # trusts are written only by fixed tools
                   "paper_weights.json", "estimates.json",
                   # A22: the task card and the kinetics helper are fixed by the task / harness
-                  "task_card.json", "kinetics_fit.py")
+                  "task_card.json", "kinetics_fit.py", "unitops_equipment.py")
 AGENT_WRITERS = {"write_file", "run_python", "replace_function"}   # A17: replace_function writes files too
 
 

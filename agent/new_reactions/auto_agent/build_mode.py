@@ -357,6 +357,8 @@ class BuildMixin:
         if self.build_version >= "V3.3":
             for name in ("unitops.py", "physics_gate.py"):   # fixed generic library and its thermo data (read-only copies)
                 shutil.copyfile(HERE / name, self.ws / name)
+            if a22_on(self):                   # A22: the equipment library too (agents wrote shadowing stand-ins)
+                shutil.copyfile(HERE / "unitops_equipment.py", self.ws / "unitops_equipment.py")
         self.stage_notes = []
         self.tok.setdefault("critic_in", 0)
         self.tok.setdefault("critic_out", 0)
@@ -810,7 +812,8 @@ class BuildMixin:
         "idaes_check.json", "interface_check.json", "ledger.json", "model_check.json", "module_coverage.json",
         "paper_weights.json", "report_fields.json", "report_numbers.json", "review_checks.json", "run_state.json",
         "sensitivity.json", "stage_ledger.csv", "three_optima.json", "token_usage_extract.csv", "workflow_events.jsonl",
-        "trace.jsonl", "prices.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "task_card.json", "kinetics_fit.py"))
+        "trace.jsonl", "prices.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "task_card.json", "kinetics_fit.py",
+        "unitops_equipment.py"))
 
     def _check_inputs_key(self, fp):
         """What a check_model result depends on beyond _fingerprint: the logged estimates and database values the source
