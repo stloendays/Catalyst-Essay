@@ -563,8 +563,12 @@ def ledger_checks(units, out, basis, failures):
         require(medium in COOLING_MEDIA, f"cooling duty {duty:g} GJ/t without cooling_medium in {COOLING_MEDIA}")
         if medium == "refrigeration":
             t = _number(u["T_process_out_K"], positive=True)
-            t_evap, t_cond = t - 5., T0 + 10.
-            require(t_cond > t_evap, "refrigeration above ambient: use cooling_water or air")
+            # same ambient and approach as unitops.cooling_utility used for this unit (defaults: 298.15 K, 10 K), so no
+            # outlet temperature is refused both as cooling water there and as refrigeration here
+            amb = _number(u.get("T_ambient_K", T0), positive=True)
+            appr = _number(u.get("approach_K", 10.), minimum=0.)
+            t_evap, t_cond = t - 5., amb + appr
+            require(t_cond > t_evap, f"refrigeration above ambient + approach ({t_cond:.1f} K): use cooling_water or air")
             limit = 1 / (REFRIGERATION_MIN_SECOND_LAW * t_evap / (t_cond - t_evap)) + COOLING_MAX_ELECTRIC_FRACTION["cooling_water"]
         else:
             limit = COOLING_MAX_ELECTRIC_FRACTION[medium]
