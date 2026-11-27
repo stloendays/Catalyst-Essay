@@ -30,6 +30,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
@@ -41,7 +42,10 @@ _LOCK = threading.Lock()
 
 
 def a21_on(h):
-    return getattr(h, "amendment", "") >= A21
+    """The one A21 switch (build_mode.a21_on, runner and full_mode all use it): a V3.6+ hybrid build stamped A21 or
+    later. A workspace with an older build version stamped A21 gets none of A21, not a part of it."""
+    import registry
+    return registry.enabled(h) and getattr(h, "amendment", "") >= A21
 
 
 def _json(p, default=None):
@@ -52,11 +56,64 @@ def _json(p, default=None):
 
 
 def _atomic_write(p, text):
+    """Write through a temporary file. On Windows os.replace fails while another process has the target open (two runs
+    share the caches), so it is retried for up to 5 s; a cache write that still fails is skipped, not raised."""
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, p)
+    for _ in range(50):
+        try:
+            os.replace(tmp, p)
+            return True
+        except PermissionError:
+            time.sleep(0.1)
+    tmp.unlink(missing_ok=True)
+    return False
+
+
+class _FileLock:
+    """Lock across processes (two runs share the knowledge cache and the venue statistics): an exclusive lock file,
+    taken over when older than 60 s (a run that died holding it)."""
+    def __init__(self, target):
+        self.path = Path(str(target) + ".lock")
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        while True:
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, str(os.getpid()).encode())
+                os.close(fd)
+                self.held = True
+                return self
+            except FileExistsError:
+                try:
+                    if time.time() - self.path.stat().st_mtime > 60:
+                        self.path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.time() - t0 > 20:
+                    self.held = False          # proceed without the lock rather than stall the run
+                    return self
+                time.sleep(0.05)
+
+    def __exit__(self, *a):
+        if getattr(self, "held", False):
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _update_json(p, entries):
+    """Merge entries into a shared JSON file under the cross-process lock."""
+    with _LOCK, _FileLock(p):
+        cur = _json(p, {}) or {}
+        cur.update(entries)
+        return _atomic_write(p, json.dumps(cur, indent=1, ensure_ascii=False))
 
 
 # ------------------------------------------------------------------ 1 source weights
@@ -99,10 +156,7 @@ def venue_citedness(venue, root=None, fetch=True):
             sid = best.get("id")
     except Exception:  # noqa: BLE001
         return None                                   # not cached: retried next time
-    with _LOCK:
-        cache = _json(f, {}) or {}
-        cache[key] = dict(citedness=val, source=sid, venue=venue, time=datetime.now().isoformat(timespec="seconds"))
-        _atomic_write(f, json.dumps(cache, indent=1, ensure_ascii=False))
+    _update_json(f, {key: dict(citedness=val, source=sid, venue=venue, time=datetime.now().isoformat(timespec="seconds"))})
     return val
 
 
@@ -141,39 +195,59 @@ def journal_stats(dois, root=None, fetch=True):
     todo = [d for d in dois if "doi:" + d not in cache]
     new = {}
     if fetch and todo:
-        try:
-            for i in range(0, len(todo), 40):
-                batch = todo[i:i + 40]
+        now = datetime.now().isoformat(timespec="seconds")
+
+        def record(batch, works):
+            got = {}
+            for w in works:
+                d = (w.get("doi") or "").replace("https://doi.org/", "").lower()
+                got[d] = got.get(d) or _journal_of(w)      # a DOI listed twice: a journal copy wins
+            for d in batch:
+                s = got.get(d, "missing")
+                new["doi:" + d] = (dict(kind="unknown", time=now) if s == "missing" else
+                                   dict(kind="no_journal", time=now) if s is None else
+                                   dict(kind="journal", source=s["id"].rsplit("/", 1)[-1], journal=s.get("display_name"),
+                                        time=now))
+        # ',' and '|' separate filters and alternatives even when URL-encoded: such DOIs are looked up one by one
+        plain = [d for d in todo if not re.search(r"[,|]", d)]
+        odd = [d for d in todo if d not in plain]
+        for i in range(0, len(plain), 40):
+            batch = plain[i:i + 40]
+            try:                                   # one failing batch does not stop the others
                 data = _oa_get("/works?filter=doi:" + "|".join(urllib.parse.quote(d, safe="/") for d in batch)
                                + "&select=doi,primary_location,locations&per-page=50")
-                got = {(w.get("doi") or "").replace("https://doi.org/", "").lower(): _journal_of(w)
-                       for w in data.get("results") or []}
-                sids = sorted({s["id"].rsplit("/", 1)[-1] for s in got.values() if s}
-                              - {k[3:] for k in cache if k.startswith("id:")} - {k[3:] for k in new if k.startswith("id:")})
-                for j in range(0, len(sids), 40):
-                    sd = _oa_get("/sources?filter=openalex:" + "|".join(sids[j:j + 40])
-                                 + "&select=id,display_name,summary_stats&per-page=50")
-                    for s in sd.get("results") or []:
-                        new["id:" + s["id"].rsplit("/", 1)[-1]] = dict(
-                            journal=s.get("display_name"), citedness=(s.get("summary_stats") or {}).get("2yr_mean_citedness"))
-                now = datetime.now().isoformat(timespec="seconds")
-                for d in batch:
-                    s = got.get(d, "missing")
-                    if s == "missing":
-                        new["doi:" + d] = dict(kind="unknown", time=now)
-                    elif s is None:
-                        new["doi:" + d] = dict(kind="no_journal", time=now)
-                    else:
-                        new["doi:" + d] = dict(kind="journal", source=s["id"].rsplit("/", 1)[-1], journal=s.get("display_name"),
-                                               time=now)
-        except Exception:  # noqa: BLE001   network or API failure: what was resolved is kept, the rest is retried
-            pass
-        if new:
-            with _LOCK:
-                cur = _json(f, {}) or {}
-                cur.update(new)
-                _atomic_write(f, json.dumps(cur, indent=1, ensure_ascii=False))
-            cache = {**cache, **new}
+                record(batch, data.get("results") or [])
+            except urllib.error.HTTPError as e:
+                if e.code == 400:                  # a DOI the filter cannot take: one by one
+                    odd += batch
+            except Exception:  # noqa: BLE001     network failure: retried on the next call
+                pass
+        for d in odd:
+            try:
+                w = _oa_get("/works/doi:" + urllib.parse.quote(d, safe="") + "?select=doi,primary_location,locations")
+                record([d], [w])
+            except urllib.error.HTTPError as e:
+                if e.code in (400, 404):
+                    new["doi:" + d] = dict(kind="unknown", time=now)
+            except Exception:  # noqa: BLE001
+                pass
+    if fetch:
+        # journal statistics by source id, also for journals of cached DOIs whose statistics are still missing
+        known = {**cache, **new}
+        sids = sorted({known["doi:" + d].get("source") for d in dois if (known.get("doi:" + d) or {}).get("kind") == "journal"}
+                      - {k[3:] for k in known if k.startswith("id:")} - {None})
+        for j in range(0, len(sids), 40):
+            try:
+                sd = _oa_get("/sources?filter=openalex:" + "|".join(sids[j:j + 40])
+                             + "&select=id,display_name,summary_stats&per-page=50")
+                for s in sd.get("results") or []:
+                    new["id:" + s["id"].rsplit("/", 1)[-1]] = dict(
+                        journal=s.get("display_name"), citedness=(s.get("summary_stats") or {}).get("2yr_mean_citedness"))
+            except Exception:  # noqa: BLE001
+                pass
+    if new:
+        _update_json(f, new)
+        cache = {**cache, **new}
     out = {}
     for d in dois:
         e = cache.get("doi:" + d)
@@ -286,6 +360,8 @@ def auto_stage(h, tool):
     lit = set(LIT_STAGE.values())
     if not target or getattr(h, "stage", None) not in lit or h.stage == target:
         return None
+    if getattr(h, "feedback_entered", False):
+        return None        # after the feedback stage every stage change resets the context: keep it explicit
     h.b_set_stage(target, f"auto: {tool} (A21, literature stage set by the harness)")
     return target
 
@@ -339,10 +415,7 @@ def _load_cache():
 
 
 def _store(entries):
-    with _LOCK:
-        cur = _json(CACHE_DIR / "cache.json", {}) or {}
-        cur.update(entries)
-        _atomic_write(CACHE_DIR / "cache.json", json.dumps(cur, indent=0, ensure_ascii=False))
+    _update_json(CACHE_DIR / "cache.json", entries)
 
 
 def _log_estimate(ws, rec):
@@ -529,6 +602,10 @@ def compact(h, tool, out_s, turn, next_action=None):
     d = h.ws / "tool_outputs"
     d.mkdir(exist_ok=True)
     path = d / f"{turn:03d}_{tool}.txt"
+    k = 2
+    while path.exists():                             # several calls of one tool in one turn: one file each
+        path = d / f"{turn:03d}_{tool}_{k}.txt"
+        k += 1
     path.write_text(out_s, encoding="utf-8")
     rel = f"tool_outputs/{path.name}"
     try:

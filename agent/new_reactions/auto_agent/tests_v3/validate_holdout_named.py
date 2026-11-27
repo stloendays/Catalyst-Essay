@@ -28,6 +28,8 @@ class R(runner.Run):
         (self.ws / "note.txt").write_text("x", encoding="utf-8")
         self.build, self.lean, self.full, self.db_key, self.atomic = True, False, False, None, False
         self.build_version, self.n_target, self.n_max = "V3.0", 12, 20
+        # the A21 switch needs a V3.6+ hybrid build; the loop under test is driven with the older build setup
+        self._a21 = amendment >= "A21"
         self.amendment, self.holdout = amendment, {"keyword_sets": [["acme", "methanation"]]}
         self.tok = dict(agent_in=0, agent_cached_in=0, agent_out=0, agent_calls=0)
         self.tool_time, self.max_turns, self.max_usd, self.reaction, self.stage = {}, 3, None, "test", "search"
@@ -48,6 +50,10 @@ class R(runner.Run):
         self.executed.append(query)
         return "{}"
 
+
+import a21  # noqa: E402
+_real_on = a21.a21_on
+a21.a21_on = lambda h: h._a21 if isinstance(h, R) else _real_on(h)   # this loop test only: the A21 switch by amendment
 
 fails = 0
 for amendment in ("A21", "A20"):

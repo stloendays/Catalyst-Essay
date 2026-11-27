@@ -111,7 +111,7 @@ def a20_on(h):
 
 def a21_on(h):
     """A21 deterministic first: source weights, chained checks, knowledge cache, compact outputs (A21+)."""
-    return registry.enabled(h) and getattr(h, "amendment", "") >= A21
+    return a21.a21_on(h)
 
 
 def modeling_brief(h):
@@ -602,14 +602,23 @@ class BuildMixin:
         if a21_on(self):
             # A21: OCR is a fixed step between download and extraction; extract_papers finishes it first (waits for the
             # background pass, parses what is missing) instead of the agent spending a turn on ocr_papers
-            pdfs = list((self.ws / "pdf").glob("*.pdf"))
-            if getattr(self, "_ocr_thread", None) is not None or any(
-                    not (self.ws / "ocr" / (p.stem[:60] + ".md")).exists() for p in pdfs):
-                o = json.loads(self.b_ocr_papers())
-                ocr = dict(returncode=o.get("returncode"), parsed_now=len(o.get("parsed_now") or []),
-                           from_library=len(o.get("from_library") or []), md_files=len(o.get("md_files") or []),
-                           **({"stderr_tail": o["stderr_tail"]} if o.get("stderr_tail") else {}),
-                           **({"background_error": o["background_error"]} if o.get("background_error") else {}))
+            def missing():
+                return [p.name for p in (self.ws / "pdf").glob("*.pdf")
+                        if not (self.ws / "ocr" / (p.stem[:60] + ".md")).exists()]
+            failed = self.__dict__.setdefault("_ocr_failed", set())
+            if getattr(self, "_ocr_thread", None) is not None or set(missing()) - failed:
+                try:
+                    o = json.loads(self.b_ocr_papers())
+                    ocr = dict(returncode=o.get("returncode"), parsed_now=len(o.get("parsed_now") or []),
+                               from_library=len(o.get("from_library") or []), md_files=len(o.get("md_files") or []),
+                               **({"stderr_tail": o["stderr_tail"]} if o.get("stderr_tail") else {}),
+                               **({"background_error": o["background_error"]} if o.get("background_error") else {}))
+                except Exception as e:  # noqa: BLE001   extraction still runs on the parsed papers
+                    ocr = dict(error=f"{type(e).__name__}: {str(e)[:200]}")
+                left = missing()
+                failed.update(left)            # not retried on every extract_papers call (ocr_papers still can)
+                if left:
+                    ocr["not_parsed"] = left[:20]
         if lean_chem.enabled(self) and getattr(self, "reuse_extraction", False):
             out = lean_chem.extract_papers(self, reaction, key_reactant, product, None if cofeed.lower() == "none" else cofeed, scope)
         else:
@@ -755,25 +764,43 @@ class BuildMixin:
         mod = sys.modules.get(type(self).__module__)
         deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
         out = deadline(self._check_model, limit) if deadline and limit else self._check_model()   # own 900 s deadline
-        self._checked_key = key
         res = json.loads(out)
-        if res.get("passed") and not getattr(self, "closeout", None) and (
-                self.stage in ("analysis", "feedback") or (self.ws / "analysis.json").exists()):
-            res["chained"] = self._chain()   # A21: fixed follow-up steps without extra LLM turns
-            return json.dumps(slim_for_agent(res), default=str)
+        if res.get("passed") and self._chain_due():
+            chained = self._chain()          # A21: fixed follow-up steps without extra LLM turns
+            # chain results first, failure text bounded, so the runner's output cut never removes next_action
+            out = json.dumps(dict(chained=chained, **slim_for_agent(res, limit=AGENT_OUTPUT_LIMIT - len(
+                json.dumps(chained, default=str)) - 40)), default=str)
+        # set only once the whole call finished: a deadline inside the chain leaves the next call free to run again
+        self._checked_key = key
         return out
+
+    def _chain_due(self):
+        return not getattr(self, "closeout", None) and (
+            self.stage in ("analysis", "feedback") or (self.ws / "analysis.json").exists())
+
+    # workspace files the fixed tools write; every other root .py/.json/.csv may be read by the model or the checks
+    HARNESS_FILES = frozenset((
+        "analysis.json", "atomic_check.json", "build_version.json", "candidates.csv", "capex_ledger.csv",
+        "check_history.json", "costs.csv", "critique.json", "design_opt.json", "energy_ledger.csv", "evidence_debt.json",
+        "idaes_check.json", "interface_check.json", "ledger.json", "model_check.json", "module_coverage.json",
+        "paper_weights.json", "report_fields.json", "report_numbers.json", "review_checks.json", "run_state.json",
+        "sensitivity.json", "stage_ledger.csv", "three_optima.json", "token_usage_extract.csv", "workflow_events.jsonl",
+        "trace.jsonl", "prices.json", "unitops.py", "physics_gate.py", "mkm_solver.py"))
 
     def _check_inputs_key(self, fp):
         """What a check_model result depends on beyond _fingerprint: the logged estimates and database values the source
-        check reads (estimates.json), the record card of check_records, and the extracted records. Kept out of
-        _fingerprint itself so a property lookup does not make every other check stale; without it, check_model after
-        estimate_constant returned the stored source failure although the cited estimate now existed."""
+        check reads (estimates.json), record corrections and the selectivity basis (correct_record, declare_selectivity),
+        any other agent file the model may load (helper .py, data .json/.csv), the extracted records, the record card of
+        check_records, and whether the chain is due. Kept out of _fingerprint itself so a property lookup does not make
+        every other check stale; without it, check_model after estimate_constant or correct_record returned the stored
+        failure although the input had been fixed."""
         h = hashlib.sha256(fp.encode())
-        for p in [self.ws / "estimates.json"] + sorted((self.ws / "extracted").glob("*.json")):
-            if p.exists():
-                h.update(p.name.encode())
-                h.update(a21.canonical_bytes(p.name, p.read_bytes()))
-        h.update(json.dumps(getattr(self, "card", None), default=str).encode())
+        root = [p for p in sorted(self.ws.glob("*")) if p.is_file() and p.suffix in (".py", ".json", ".jsonl", ".csv")
+                and p.name not in self.HARNESS_FILES]
+        for p in root + sorted((self.ws / "extracted").glob("*.json")):
+            h.update(p.name.encode())
+            h.update(a21.canonical_bytes(p.name, p.read_bytes()))
+        h.update(json.dumps([getattr(self, "card", None), self._chain_due()], default=str).encode())
         return h.hexdigest()
 
     def _chain(self):

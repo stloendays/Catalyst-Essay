@@ -380,6 +380,116 @@ def t8_turns(tmp):
     assert "check_model\" else 1" not in src and "chain_x = 6 if (c.name == \"check_model\"" in src
 
 
+def t9_review_fixes(tmp):
+    import os
+    import time as _t
+    import urllib.error
+    # check_model: a record correction, a helper module or the chain becoming due are real changes
+    h = Stub(tmp / "w9")
+    _files(h.ws)
+    json.loads(h.b_check_model())
+    assert json.loads(h.b_check_model())["unchanged"]
+    (h.ws / "corrections.json").write_text('{"p1#3": {"field": "X", "value": 0.5}}', encoding="utf-8")
+    assert "unchanged" not in json.loads(h.b_check_model()) and json.loads(h.b_check_model())["unchanged"]
+    (h.ws / "helpers.py").write_text("K = 1\n", encoding="utf-8")
+    assert "unchanged" not in json.loads(h.b_check_model()) and json.loads(h.b_check_model())["unchanged"]
+    h.stage = "feedback"                                          # same inputs, chain now due: it runs
+    out = json.loads(h.b_check_model())
+    assert "chained" in out and list(out)[0] == "chained", list(out)
+    # a long failure keeps the reply valid JSON inside the output limit, chain results first
+    h.b_run_sensitivity = lambda: json.dumps(dict(error="E" * 9000))
+    (h.ws / "model.py").write_text("PARAMS = {'k': 9}\n", encoding="utf-8")
+    txt = h.b_check_model()
+    assert len(txt) <= 7000 and json.loads(txt)["chained"]["next_action"].startswith("fix the failure of run_sensitivity")
+    # OCR inside extract_papers: a failing OCR pass does not stop the extraction, a PDF that failed is not retried
+    s = Stub(tmp / "w9b")
+    (s.ws / "pdf").mkdir()
+    (s.ws / "ocr").mkdir()
+    (s.ws / "pdf" / "bad.pdf").write_bytes(b"%PDF")
+    n_ocr = []
+
+    def broken_ocr():
+        n_ocr.append(1)
+        raise TimeoutError("docling")
+    s.b_ocr_papers = broken_ocr
+    s.f_extract_papers = lambda *a: json.dumps(dict(extracted=[]))
+    out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
+    assert "TimeoutError" in out["ocr_first"]["error"] and out["ocr_first"]["not_parsed"] == ["bad.pdf"]
+    s.b_extract_papers("r", "a", "b", "none", "s")
+    assert len(n_ocr) == 1
+    # after the feedback stage, literature tools do not switch the stage (each switch would reset the context)
+    hh = types.SimpleNamespace(stage="search", feedback_entered=True, b_set_stage=lambda *a: 1 / 0)
+    assert a21.auto_stage(hh, "screen_papers") is None
+    # two calls of one tool in one turn keep two full outputs
+    hc = types.SimpleNamespace(ws=tmp / "w9c")
+    hc.ws.mkdir()
+    a = json.loads(a21.compact(hc, "run_three_optima", json.dumps(dict(v=["a" * 300] * 20)), 5))
+    b = json.loads(a21.compact(hc, "run_three_optima", json.dumps(dict(v=["b" * 300] * 20)), 5))
+    assert a["full_output"] != b["full_output"] and "a" * 300 in (hc.ws / a["full_output"]).read_text(encoding="utf-8")
+    # journal statistics: one failing batch leaves the others resolved; DOIs with ',' or '|' looked up one by one; a
+    # DOI listed twice keeps its journal copy
+    old_lib, old_get = a21.LIB, a21._oa_get
+    a21.LIB = tmp / "lib9"
+    a21.LIB.mkdir()
+    calls = []
+    dois = [f"10.1/x{i}" for i in range(45)] + ["10.1/a,b"]
+
+    def fake_get(path, timeout=30):
+        calls.append(path)
+        if path.startswith("/works?filter=doi:"):
+            if "x0|" in path or path.endswith("x0&select"):
+                raise urllib.error.URLError("down")
+            ds = [d for d in dois if a21.urllib.parse.quote(d, safe="/") in path]
+            res = [dict(doi="https://doi.org/" + d, primary_location=dict(source=dict(type="repository", id="R1"))) for d in ds]
+            res += [dict(doi="https://doi.org/" + d, primary_location=dict(source=dict(type="journal", id="S9",
+                                                                                     display_name="J"))) for d in ds]
+            return dict(results=res)
+        if path.startswith("/works/doi:"):
+            return dict(doi="https://doi.org/10.1/a,b", primary_location=dict(source=dict(type="journal", id="S9")))
+        if path.startswith("/sources?filter=openalex:"):
+            return dict(results=[dict(id="https://openalex.org/S9", display_name="J", summary_stats={"2yr_mean_citedness": 9.0})])
+        raise AssertionError(path)
+    a21._oa_get = fake_get
+    try:
+        st = a21.journal_stats(dois)
+        assert st["10.1/x0"]["kind"] == "pending" and st["10.1/x44"]["kind"] == "journal"   # batch 1 down, batch 2 ok
+        assert st["10.1/x44"]["citedness"] == 9.0 and st["10.1/a,b"]["kind"] == "journal"
+        assert any(c.startswith("/works/doi:10.1%2Fa%2Cb") for c in calls)
+        assert not any("a,b" in c or "a%2Cb" in c for c in calls if c.startswith("/works?filter"))
+    finally:
+        a21.LIB, a21._oa_get = old_lib, old_get
+    # cross-process lock: a stale lock (a run that died) is taken over; writes go through
+    target = tmp / "kc9" / "cache.json"
+    target.parent.mkdir()
+    lock = Path(str(target) + ".lock")
+    lock.write_text("1")
+    os.utime(lock, (_t.time() - 120, _t.time() - 120))
+    assert a21._update_json(target, {"k": 1}) and json.loads(target.read_text(encoding="utf-8")) == {"k": 1}
+    assert not lock.exists()
+    # lookup_price: 'CO' is not cobalt
+    import a17_tools
+    pj = tmp / "prices9.json"
+    pj.write_text(json.dumps({"prices": {"metal_Co": dict(value=56.0, unit="USD/kg"), "carbon_dioxide": dict(value=1.0, unit="USD/t")}}),
+                  encoding="utf-8")
+    assert "metal_Co" not in a17_tools.lookup_price("CO", pj).split(";")[0] and '"item": "metal_Co"' in a17_tools.lookup_price("Co", pj)
+    # query_dft: all pages compared, entries without a hull value rank last, dropped formulas named
+    import dft_db
+    import requests
+    pages = {"p1": dict(data=[dict(id="a", attributes={"_alexandria_formation_energy_per_atom": -9.0,
+                                                          "_alexandria_e_above_hull": None})],
+                        links=dict(next="p2"), meta=dict(api_version="1")),
+             "p2": dict(data=[dict(id="b", attributes={"_alexandria_formation_energy_per_atom": -3.0,
+                                                          "_alexandria_e_above_hull": 0.0})], links=dict(next=None))}
+    old_req = requests.get
+    requests.get = lambda url, params=None, timeout=None: types.SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: pages["p1" if params else url])
+    try:
+        rec, _ = dft_db._fetch("alexandria", "CeO2")
+        assert rec["id"] == "b" and rec["n_entries"] == 2 and rec["complete"]
+    finally:
+        requests.get = old_req
+
+
 def t6_wiring():
     assert bm.FEEDBACK_AMENDMENT >= "A21"
     src = (A / "runner.py").read_text(encoding="utf-8")
@@ -388,7 +498,18 @@ def t6_wiring():
     text = (A / "a21.py").read_text(encoding="utf-8").lower()
     for word in ("ammonia", "methanol", "methanation", "propane", "nh3", "ch3oh"):
         assert word not in text, word
-    assert not a21.a21_on(types.SimpleNamespace(amendment="A20")) and a21.a21_on(types.SimpleNamespace(amendment="A21"))
+    v36 = "V3.6-hybrid-workflow"
+    assert not a21.a21_on(types.SimpleNamespace(amendment="A20", build_version=v36))
+    assert a21.a21_on(types.SimpleNamespace(amendment="A21", build_version=v36))
+    # one switch: an older build version stamped A21 gets none of A21 (not compact outputs without the cache, etc.)
+    assert not a21.a21_on(types.SimpleNamespace(amendment="A21", build_version="V2-flowsheet-physics"))
+    assert "getattr(self, \"amendment\", \"\") >= \"A21\"" not in src and "a21.a21_on(self)" in src
+    # A20 and earlier: search venue and stage tools as before
+    assert "if a21.a21_on(self) else {}" in src
+    import lean_chem
+    assert "list_modules" not in lean_chem.stage_allowed("search", hybrid=True)
+    import runner as rn
+    assert "paper_weights.json" in rn.SEALED_OUTPUTS and "estimates.json" in rn.SEALED_OUTPUTS
 
 
 if __name__ == "__main__":
@@ -410,4 +531,6 @@ if __name__ == "__main__":
         print("7 open DFT databases (query_dft): PASS")
         t8_turns(tmp)
         print("8 fewer turns: literature stages from the tool, OCR inside extract_papers, per-step deadlines: PASS")
-    print("A21 validation: 8/8 PASS")
+        t9_review_fixes(tmp)
+        print("9 independent-review fixes: PASS")
+    print("A21 validation: 9/9 PASS")

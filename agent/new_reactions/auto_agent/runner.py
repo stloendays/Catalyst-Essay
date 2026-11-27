@@ -257,13 +257,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     raise
         if data is None:
             return self._search_crossref(query, title_terms, n, from_year)
+        import a21
         out = []
         for w in data["results"]:
             ab = w.get("abstract_inverted_index") or {}
             abstract = " ".join(x for _, x in sorted((p, k) for k, ps in ab.items() for p in ps))[:350]
             loc = w.get("best_oa_location") or {}
-            # venue: the journal of publication (primary location), not the repository holding the open copy
-            pub = ((w.get("primary_location") or {}).get("source") or {})
+            # A21: venue is the journal of publication (primary location), not the repository holding the open copy
+            pub = ((w.get("primary_location") or {}).get("source") or {}) if a21.a21_on(self) else {}
             out.append(dict(doi=(w.get("doi") or "").replace("https://doi.org/", ""), year=w.get("publication_year"),
                             title=w.get("title"), venue=pub.get("display_name") or (loc.get("source") or {}).get("display_name"),
                             cites=w.get("cited_by_count"), has_pdf=bool(loc.get("pdf_url")), abstract=abstract))
@@ -700,12 +701,17 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             for c in calls:
                 self._call_id = c.call_id
                 args = json.loads(c.arguments or "{}")
-                if self.build and c.call_id not in refused and getattr(self, "amendment", "") >= "A21":
-                    import a21
+                import a21
+                if self.build and c.call_id not in refused and a21.a21_on(self):
                     a21.auto_stage(self, c.name)          # A21: literature stage follows the tool, no set_stage turn
                 t, w0 = time.time(), llm_route.waited_s()
                 allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
                            if self.build and lean_chem.enabled(self) else None)
+                if allowed is not None and a21.a21_on(self):
+                    # A21: the read-only module catalog goes with plan_workflow, whose errors point to it (A20/A21
+                    # development builds called list_modules or describe_module in literature and parameter stages 12
+                    # times and were refused each time)
+                    allowed = set(allowed) | {"list_modules", "describe_module"}
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                 if self.build and getattr(self, "closeout", None):
@@ -737,21 +743,21 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif c.name == "update_plan":
                     out_s = sg.update_plan(self, **args)
                 else:
+                    # A21: check_model may chain up to five timed steps, each with its own deadline inside
+                    chain_x = 6 if (c.name == "check_model" and self.build and a21.a21_on(self)) else 1
                     try:
                         prefix = ("b_" if self.build and hasattr(self, "b_" + c.name) else
                                   "l_" if self.lean and hasattr(self, "l_" + c.name) else
                                   "f_" if self.full and hasattr(self, "f_" + c.name) else "t_")
                         sealed = seal_snapshot(self.ws) if (self.build and c.name in AGENT_WRITERS) else None
                         try:
-                            # A21: check_model may chain up to five timed steps, each with its own deadline inside
-                            chain_x = 6 if (c.name == "check_model" and getattr(self, "amendment", "") >= "A21") else 1
                             out_s = run_with_deadline(lambda: getattr(self, prefix + c.name)(**args),
                                                       TOOL_TIMEOUT_S * chain_x if (self.build and c.name in TIMED_TOOLS) else None)
                         finally:
                             restored = seal_restore(self.ws, sealed) if sealed is not None else ''
                         out_s += restored
                     except ToolTimeout:
-                        out_s = (f"ERROR timeout: {c.name} exceeded {TOOL_TIMEOUT_S} s while executing your model.py/atomic.py; "
+                        out_s = (f"ERROR timeout: {c.name} exceeded {TOOL_TIMEOUT_S * chain_x} s while executing your model.py/atomic.py; "
                                  "make them faster (vectorise, cache solutions, fewer grid points or solver iterations) and call it again")
                     except Exception as e:  # noqa: BLE001
                         out_s = f"ERROR {type(e).__name__}: {str(e)[:500]}"
@@ -761,8 +767,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                             key = TOOL_HINTS.get(c.name)
                             if key:
                                 out_s += chr(10) + "required format: " + json.dumps(feedback.CHECK_HINTS[key], ensure_ascii=False)
-                if self.build and getattr(self, "amendment", "") >= "A21":
-                    import a21                                    # A21: compact output, full text in tool_outputs/
+                if self.build and a21.a21_on(self):              # A21: compact output, full text in tool_outputs/
                     out_s = a21.compact(self, c.name, out_s, turn)
                 dt = time.time() - t - (llm_route.waited_s() - w0)       # A16: without quota waits
                 self.tool_time[c.name] = self.tool_time.get(c.name, 0) + dt
@@ -843,9 +848,10 @@ def named_only(run):
     counted in holdout_named. Up to A20 this stopped the build as invalid: ch4_a21_d1 (query naming STORE&GO, turn 45)
     and pdh_a21_d1 (query naming the plant operator, turn 36) were lost this way, as were five earlier ch4 builds. A
     search whose results touch a held-out source is still withheld (A15), and a hosted search action still stops."""
+    import a21
     if not hasattr(run, "holdout_named"):
         run.holdout_named = []
-    return getattr(run, "amendment", "") >= "A21"
+    return a21.a21_on(run)
 
 
 def holdout_hit(holdout, text):
@@ -875,7 +881,10 @@ def drop_holdout(holdout, results):
 # Outputs that only the fixed tools write (gate results). An agent edit through write_file/run_python is reverted, so a gate
 # result cannot be forged (nh3dec_b6 turn 206, 2026-11-13: the agent wrote its own empty evidence_debt.json).
 SEALED_OUTPUTS = ("registry.py", "interfaces.py", "workflow.py", "interface_check.json", "module_coverage.json", "workflow_events.jsonl", "design_opt.json", "model_check.json", "evidence_debt.json", "critique.json", "sensitivity.json", "analysis.json",
-                  "atomic_check.json", "three_optima.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "prices.json")
+                  "atomic_check.json", "three_optima.json", "unitops.py", "physics_gate.py", "mkm_solver.py", "prices.json",
+                  # A21: the harness-computed paper weights and the logged estimates/database values the source check
+                  # trusts are written only by fixed tools
+                  "paper_weights.json", "estimates.json")
 AGENT_WRITERS = {"write_file", "run_python", "replace_function"}   # A17: replace_function writes files too
 
 

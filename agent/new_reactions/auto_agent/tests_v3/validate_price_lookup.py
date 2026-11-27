@@ -24,7 +24,8 @@ def items(q):
 cases = {"metal_Co": ["metal_Co"], "metal_co": ["metal_Co"], "Co": ["metal_Co"], "cobalt": ["metal_Co"],
          "metal cobalt": ["metal_Co"], "metal_Ga": ["metal_Ga"], "platinum": ["metal_Pt"], "metal_Sn": ["metal_Sn"],
          "nickel": ["metal_Ni"], "ruthenium": ["metal_Ru"], "hydrogen": ["hydrogen"], "Natural gas": ["natural_gas"],
-         "carbon dioxide": ["carbon_dioxide"], "alumina": [], "metal_Rh": []}
+         "carbon dioxide": ["carbon_dioxide"], "alumina": [], "metal_Rh": [],
+         "CO": [], "co": [], "carbon": [], "metal_CO": ["metal_Co"], "Pt": ["metal_Pt"], "PT": []}
 fails = 0
 for q, want in cases.items():
     got, out = items(q)

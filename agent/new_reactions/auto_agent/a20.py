@@ -485,7 +485,8 @@ def request_critique(h):
         f = h.ws / name
         if f.exists():
             payload[name] = f.read_text(encoding="utf-8", errors="replace")[:lim]
-    if getattr(h, "amendment", "") >= "A21":    # A21: source weights of the papers
+    import a21
+    if a21.a21_on(h):                           # A21: source weights of the papers
         payload["paper_weights"] = {k: dict(weight=v.get("weight"), classic=v.get("classic"), venue=v.get("venue"),
                                             year=v.get("year")) for k, v in (_json(h.ws / "paper_weights.json", {}) or {}).items()}
     if n > 1:

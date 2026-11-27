@@ -109,12 +109,20 @@ def lookup_price(item: str, prices_path: Path) -> str:
     low = {k.lower(): k for k in keys}
     raw = (item or "").strip()
     q = re.sub(r"[\s\-]+", "_", raw.lower())
+    prefixed = bool(re.match(r"^(metal|price)[_.]", q))
     bare = re.sub(r"^(metal|price)[_.]", "", q)
-    symbol = ELEMENT_NAMES.get(bare) or next((s for s in set(ELEMENT_NAMES.values()) if s.lower() == bare), None)
+    raw_bare = re.sub(r"^(metal|price)[_.\s]+", "", raw, flags=re.I)
+    symbols = set(ELEMENT_NAMES.values())
+    # an element name in any case; a bare symbol only in its own case ('Co' is cobalt, 'CO' is carbon monoxide), or
+    # in any case after a metal_ prefix
+    symbol = (ELEMENT_NAMES.get(bare) or (raw_bare if raw_bare in symbols else None)
+              or (next((s for s in symbols if s.lower() == bare), None) if prefixed else None))
     if q in low:
         hits = [low[q]]
     elif symbol and f"metal_{symbol}".lower() in low:
         hits = [low[f"metal_{symbol}".lower()]]
+    elif symbol or bare in ELEMENT_NAMES:
+        hits = []                   # an element without a metal price: no substring guess ('carbon' is not CO2)
     else:
         hits = [k for k in keys if len(q) >= 4 and q in k.lower()]
     if not hits:
