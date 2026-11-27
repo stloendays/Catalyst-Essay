@@ -598,9 +598,28 @@ class BuildMixin:
         return self.f_screen_papers(criteria)
 
     def b_extract_papers(self, reaction, key_reactant, product, cofeed, scope):
+        ocr = None
+        if a21_on(self):
+            # A21: OCR is a fixed step between download and extraction; extract_papers finishes it first (waits for the
+            # background pass, parses what is missing) instead of the agent spending a turn on ocr_papers
+            pdfs = list((self.ws / "pdf").glob("*.pdf"))
+            if getattr(self, "_ocr_thread", None) is not None or any(
+                    not (self.ws / "ocr" / (p.stem[:60] + ".md")).exists() for p in pdfs):
+                o = json.loads(self.b_ocr_papers())
+                ocr = dict(returncode=o.get("returncode"), parsed_now=len(o.get("parsed_now") or []),
+                           from_library=len(o.get("from_library") or []), md_files=len(o.get("md_files") or []),
+                           **({"stderr_tail": o["stderr_tail"]} if o.get("stderr_tail") else {}),
+                           **({"background_error": o["background_error"]} if o.get("background_error") else {}))
         if lean_chem.enabled(self) and getattr(self, "reuse_extraction", False):
-            return lean_chem.extract_papers(self, reaction, key_reactant, product, None if cofeed.lower() == "none" else cofeed, scope)
-        return self.f_extract_papers(reaction, key_reactant, product, cofeed, scope)
+            out = lean_chem.extract_papers(self, reaction, key_reactant, product, None if cofeed.lower() == "none" else cofeed, scope)
+        else:
+            out = self.f_extract_papers(reaction, key_reactant, product, cofeed, scope)
+        if ocr is None:
+            return out
+        try:
+            return json.dumps(dict(json.loads(out), ocr_first=ocr), ensure_ascii=False, default=str)
+        except (ValueError, TypeError):
+            return json.dumps(dict(ocr_first=ocr), default=str) + "\n" + str(out)
 
     # ---------------- records with a minimal reaction card (no plant parameters)
     @staticmethod
@@ -728,12 +747,15 @@ class BuildMixin:
         mc = self.ws / "model_check.json"
         prev = json.loads(mc.read_text(encoding="utf-8")) if mc.exists() else {}
         fp_now = self._fingerprint()
-        if prev.get("input_fingerprint") == fp_now and getattr(self, "_checked_fp", None) == fp_now:
+        key = self._check_inputs_key(fp_now)
+        if prev.get("input_fingerprint") == fp_now and getattr(self, "_checked_key", None) == key:
             return json.dumps(dict(unchanged=True, passed=prev.get("passed"), failures=prev.get("failures", {}),
                                    note="inputs unchanged since the last check_model (formatting ignored); stored result"),
                               default=str)
-        out = self._check_model()
-        self._checked_fp = fp_now
+        mod = sys.modules.get(type(self).__module__)
+        deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
+        out = deadline(self._check_model, limit) if deadline and limit else self._check_model()   # own 900 s deadline
+        self._checked_key = key
         res = json.loads(out)
         if res.get("passed") and not getattr(self, "closeout", None) and (
                 self.stage in ("analysis", "feedback") or (self.ws / "analysis.json").exists()):
@@ -741,24 +763,54 @@ class BuildMixin:
             return json.dumps(slim_for_agent(res), default=str)
         return out
 
+    def _check_inputs_key(self, fp):
+        """What a check_model result depends on beyond _fingerprint: the logged estimates and database values the source
+        check reads (estimates.json), the record card of check_records, and the extracted records. Kept out of
+        _fingerprint itself so a property lookup does not make every other check stale; without it, check_model after
+        estimate_constant returned the stored source failure although the cited estimate now existed."""
+        h = hashlib.sha256(fp.encode())
+        for p in [self.ws / "estimates.json"] + sorted((self.ws / "extracted").glob("*.json")):
+            if p.exists():
+                h.update(p.name.encode())
+                h.update(a21.canonical_bytes(p.name, p.read_bytes()))
+        h.update(json.dumps(getattr(self, "card", None), default=str).encode())
+        return h.hexdigest()
+
     def _chain(self):
         log, key = [], {}
         steps = [("run_analysis", self.b_run_analysis), ("run_sensitivity", self.b_run_sensitivity),
                  ("assess_assumptions", self.b_assess_assumptions)]
         if getattr(self, "atomic", False):
             steps += [("check_atomic", self.b_check_atomic), ("run_three_optima", self.b_run_three_optima)]
+        mod = sys.modules.get(type(self).__module__)
+        deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
         for name, fn in steps:
             try:
-                o = fn()
-                log.append(f"{name}: " + ("ok" if not str(o).startswith("refused") else str(o)[:160]))
+                # each chained step keeps its own deadline (as when the agent called it); check_model's outer deadline
+                # in the runner covers the whole chain
+                o = str(deadline(fn, limit) if deadline and limit else fn())
+                try:
+                    failed = a21._failed(json.loads(o), nested=False)
+                except ValueError:
+                    failed = False
+                if o.startswith(("refused", "ERROR", "NOT ")) or failed:
+                    # a failed step stops the chain and is returned in full: the next steps depend on it
+                    log.append(f"{name}: FAILED: " + (o if len(o) <= 3000 else o[:3000] + " ..."))
+                    break
+                log.append(f"{name}: ok")
+                self.log({"chained": name})
             except Exception as e:  # noqa: BLE001
-                log.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")
+                why = (f"timeout: {name} exceeded {limit} s while executing model.py/atomic.py; make them faster"
+                       if type(e).__name__ == "ToolTimeout" else f"{type(e).__name__}: {str(e)[:300]}")
+                log.append(f"{name}: FAILED: {why}")
                 break
         an = json.loads((self.ws / "analysis.json").read_text(encoding="utf-8")) if (self.ws / "analysis.json").exists() else {}
         debt = json.loads((self.ws / "evidence_debt.json").read_text(encoding="utf-8")) if (self.ws / "evidence_debt.json").exists() else {}
         key = dict(reference_cost=(an.get("reference") or {}).get("cost"), cheapest=an.get("cheapest"),
                    n_usable=an.get("n_usable"), open_debt=[x["item"] for x in debt.get("items", []) if x.get("status") == "open"])
-        nxt = ("resolve the open debt items (resolve_debt)" if key["open_debt"] else
+        failed = next((s.split(":", 1)[0] for s in log if ": FAILED: " in s), None)
+        nxt = (f"fix the failure of {failed} shown in steps (later steps were not run), then call it again" if failed else
+               "resolve the open debt items (resolve_debt)" if key["open_debt"] else
                "request_critique" if not (self.ws / "critique.json").exists() else
                "answer open critique issues" if a19.open_review(self.ws) else "fill_report fields, then finish")
         return dict(steps=log, key_results=key, next_action=nxt, full_outputs="analysis.json, sensitivity.json, evidence_debt.json")

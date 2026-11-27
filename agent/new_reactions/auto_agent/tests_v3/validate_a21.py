@@ -35,29 +35,48 @@ def t1_weights(tmp):
     assert w_top["weight"] > 0.75 > w_low["weight"], (w_top, w_low)
     assert w_old["classic"] and w_old["weight"] >= 0.85
     assert w_unknown["weight"] >= a21.WEIGHT_FLOOR and not w_unknown["classic"]
+    assert a21.weight(cites=10, year=2022, citedness=None, now_year=2026, kind="no_journal")["venue_score"] \
+        == a21.NO_JOURNAL_SCORE < 0.5
     old = a21.LIB
     a21.LIB = tmp / "lib"
     a21.LIB.mkdir()
-    (a21.LIB / a21.VENUE_FILE).write_text(json.dumps({"journal a": {"citedness": 12.0}, "journal b": {"citedness": 0.8}}),
-                                          encoding="utf-8")
+    # journal statistics are resolved from the DOI (cached "doi:" and "id:" entries), never from the hit's venue name:
+    # "Some Repository" is where the open copy of 10.1/AAA lies, its journal is S1
+    (a21.LIB / a21.VENUE_FILE).write_text(json.dumps({
+        "doi:10.1/aaa": {"kind": "journal", "source": "S1", "journal": "Journal A"},
+        "doi:10.1/bbb": {"kind": "journal", "source": "S2", "journal": "Journal B"},
+        "doi:10.1/ddd": {"kind": "no_journal"},
+        "id:S1": {"journal": "Journal A", "citedness": 12.0}, "id:S2": {"journal": "Journal B", "citedness": 0.8},
+        "some repository": {"citedness": 0.1}}), encoding="utf-8")
     try:
         ws = tmp / "w1"
         ws.mkdir()
-        rows = [dict(doi="10.1/AAA", venue="Journal A", cites="200", year="2021"),
+        rows = [dict(doi="10.1/AAA", venue="Some Repository", cites="200", year="2021"),
                 dict(doi="10.1/bbb", venue="Journal B", cites="4", year="2023"),
-                dict(doi="10.1/ccc", venue="Unknown venue", cites="10", year="2019")]
+                dict(doi="10.1/ccc", venue="Unknown venue", cites="10", year="2019"),
+                dict(doi="10.1/ddd", venue="A preprint server", cites="10", year="2019")]
         w = a21.paper_weights(ws, rows, fetch=False)
-        assert set(w) == {"10.1/aaa", "10.1/bbb", "10.1/ccc"} and w["10.1/aaa"]["weight"] > w["10.1/bbb"]["weight"]
-        assert w["10.1/ccc"]["venue_score"] == 0.5
+        assert set(w) == {"10.1/aaa", "10.1/bbb", "10.1/ccc", "10.1/ddd"} and w["10.1/aaa"]["weight"] > w["10.1/bbb"]["weight"]
+        assert w["10.1/aaa"]["venue"] == "Journal A" and w["10.1/aaa"]["venue_citedness"] == 12.0
+        assert w["10.1/ccc"]["venue_kind"] == "pending" and w["10.1/ccc"]["venue_score"] == 0.5
+        assert w["10.1/ddd"]["venue_score"] == a21.NO_JOURNAL_SCORE
         bp = a21.weight_by_paper(ws)
         assert bp["10_1_AAA"] == w["10.1/aaa"]["weight"]
+        # a pending entry is resolved on a later call once its journal is known
+        cur = json.loads((a21.LIB / a21.VENUE_FILE).read_text(encoding="utf-8"))
+        cur["doi:10.1/ccc"] = {"kind": "journal", "source": "S1", "journal": "Journal A"}
+        (a21.LIB / a21.VENUE_FILE).write_text(json.dumps(cur), encoding="utf-8")
+        w = a21.paper_weights(ws, rows, fetch=False)
+        assert w["10.1/ccc"]["venue_kind"] == "journal" and w["10.1/ccc"]["venue_citedness"] == 12.0
     finally:
         a21.LIB = old
+    # each paper counts once (its best record) in the weighted median: p2's three records do not outvote p1
     rows = [dict(catkey="x", catalyst="X", paper="p1", cost=100.0), dict(catkey="x", catalyst="X", paper="p2", cost=300.0),
-            dict(catkey="x", catalyst="X", paper="p2", cost=320.0), dict(catkey="y", catalyst="Y", paper="p3", cost=200.0)]
-    out = a21.weighted_catalysts(rows, {"p1": 0.9, "p2": 0.3, "p3": 0.5})
+            dict(catkey="x", catalyst="X", paper="p2", cost=320.0), dict(catkey="x", catalyst="X", paper="p2", cost=330.0),
+            dict(catkey="y", catalyst="Y", paper="p3", cost=200.0)]
+    out = a21.weighted_catalysts(rows, {"p1": 0.6, "p2": 0.4, "p3": 0.5})
     x = next(o for o in out if o["catalyst"] == "X")
-    assert x["weighted_median_cost"] == 100.0 and x["papers"] == 2 and x["min_cost"] == 100.0, x
+    assert x["weighted_median_cost"] == 100.0 and x["papers"] == 2 and x["records"] == 4 and x["min_cost"] == 100.0, x
     out2 = a21.weighted_catalysts(rows, {"p1": 0.2, "p2": 0.9, "p3": 0.5})
     assert next(o for o in out2 if o["catalyst"] == "X")["weighted_median_cost"] == 300.0
 
@@ -122,33 +141,59 @@ def t2_fingerprint(tmp):
 def t3_cache(tmp):
     old = a21.CACHE_DIR, a21._db_version
     a21.CACHE_DIR = tmp / "kc"
+    import correlations
     calls = []
+    gap = {"on": False}
 
-    def compute(species, props, T):
+    def compute(species, props, T):          # the real database lookup (local), optionally without a value at T
         calls.append((tuple(props), T))
-        vals = {"Tc_K": 304.13, "Cp_gas_J_mol_K": 30.0 + 0.01 * (T or 0), "Psat_bar": 1e-3 * (T or 0)}
-        return {"species": species, "values": {p: vals[p] for p in props}}
+        if gap["on"]:
+            return {"species": species, "values": {}, "missing": list(props)}
+        return correlations.lookup(ws_a, species, props, T)
+    ws_a, ws_b = tmp / "w3a", tmp / "w3b"
+    ws_a.mkdir()
+    ws_b.mkdir()
     try:
         a21._db_version = lambda: "db v1"
-        r = a21.cached_lookup(tmp, "CO2", ["Tc_K", "Cp_gas_J_mol_K"], 600.0, compute)
-        assert r["cache"] == {"Tc_K": "computed", "Cp_gas_J_mol_K": "computed (outside the stored range)"}, r["cache"]
-        r = a21.cached_lookup(tmp, "carbon dioxide", ["Tc_K", "Cp_gas_J_mol_K"], 600.0, compute)
+        r = a21.cached_lookup(ws_a, "CO2", ["Tc_K", "Cp_gas_J_mol_K"], 600.0, compute)
+        assert r["cache"] == {"Tc_K": "computed", "Cp_gas_J_mol_K": "computed"}, r["cache"]
+        tc = r["values"]["Tc_K"]
+        # exact hit in another run: same format (value, id, sources_row), logged in that run, row passes the source check
+        r = a21.cached_lookup(ws_b, "carbon dioxide", ["Tc_K", "Cp_gas_J_mol_K"], 600.0, compute)
         assert r["cache"] == {"Tc_K": "exact", "Cp_gas_J_mol_K": "exact"} and len(calls) == 1
-        a21.cached_lookup(tmp, "CO2", ["Cp_gas_J_mol_K"], 620.0, compute)
+        assert r["values"]["Tc_K"]["value"] == tc["value"] and r["values"]["Tc_K"]["id"]
+        assert correlations.source_failures(ws_b, [dict(r["values"]["Tc_K"]["sources_row"], parameter="Tc")]) == []
+        a21.cached_lookup(ws_a, "CO2", ["Cp_gas_J_mol_K"], 620.0, compute)
+        # inside a bracket the database is still read (it is local): no interpolation while it has a value
         n = len(calls)
-        r = a21.cached_lookup(tmp, "CO2", ["Cp_gas_J_mol_K"], 610.0, compute)
-        assert r["cache"]["Cp_gas_J_mol_K"].startswith("interpolated") and len(calls) == n
-        assert abs(r["values"]["Cp_gas_J_mol_K"] - 36.1) < 1e-9
-        r = a21.cached_lookup(tmp, "CO2", ["Cp_gas_J_mol_K"], 700.0, compute)
-        assert r["cache"]["Cp_gas_J_mol_K"].startswith("computed") and len(calls) == n + 1
+        r = a21.cached_lookup(ws_a, "CO2", ["Cp_gas_J_mol_K"], 610.0, compute)
+        assert r["cache"]["Cp_gas_J_mol_K"] == "computed" and len(calls) == n + 1
+        # interpolation only where the database gives no value; marked, logged, citable
+        gap["on"] = True
+        r = a21.cached_lookup(ws_b, "CO2", ["Cp_gas_J_mol_K"], 605.0, compute)
+        assert r["cache"]["Cp_gas_J_mol_K"].startswith("interpolated between 600.0 K and 610.0 K"), r["cache"]
+        assert not r["missing"] and correlations.source_failures(
+            ws_b, [dict(r["values"]["Cp_gas_J_mol_K"]["sources_row"], parameter="cp")]) == []
+        log = json.loads((ws_b / correlations.ESTIMATES_FILE).read_text(encoding="utf-8"))
+        assert "interpolated" in log[r["values"]["Cp_gas_J_mol_K"]["id"]]["applicability"]
+        # outside the stored range: no value, never extrapolated
+        r = a21.cached_lookup(ws_b, "CO2", ["Cp_gas_J_mol_K"], 700.0, compute)
+        assert r["missing"] == ["Cp_gas_J_mol_K"] and "Cp_gas_J_mol_K" not in r["values"]
+        gap["on"] = False
         a21._db_version = lambda: "db v2"
-        r = a21.cached_lookup(tmp, "CO2", ["Tc_K"], None, compute)
+        r = a21.cached_lookup(ws_a, "CO2", ["Tc_K"], None, compute)
         assert r["cache"]["Tc_K"].startswith("stale") and r["database_version"] == "db v2"
+        # correlation estimates: a hit is logged in the new run under the same id, so its sources_row is accepted
+        e1 = a21.cached_estimate(ws_a, "trouton_dHvap", {"Tb_K": 351.4}, correlations.estimate, "v1")
+        e2 = a21.cached_estimate(ws_b, "trouton_dHvap", {"Tb_K": 351.4}, correlations.estimate, "v1")
+        assert e2["cache"] == "exact" and e2["id"] == e1["id"]
+        assert correlations.source_failures(ws_b, [dict(e2["sources_row"], parameter="hv")]) == []
         est = []
-        f = lambda ws, m, i: est.append(1) or {"value": 2.0, "method": m}   # noqa: E731
-        assert a21.cached_estimate(tmp, "m1", {"a": 1}, f, "v1")["value"] == 2.0
-        assert a21.cached_estimate(tmp, "m1", {"a": 1}, f, "v1")["cache"] == "exact" and len(est) == 1
-        a21.cached_estimate(tmp, "m1", {"a": 1}, f, "v2")
+        f = lambda ws, m, i: est.append(1) or {"id": "e1", "value": 2.0, "method": m}   # noqa: E731
+        assert a21.cached_estimate(ws_a, "m1", {"a": 1}, f, "v1")["value"] == 2.0
+        assert a21.cached_estimate(ws_b, "m1", {"a": 1}, f, "v1")["cache"] == "exact" and len(est) == 1
+        assert "e1" in json.loads((ws_b / correlations.ESTIMATES_FILE).read_text(encoding="utf-8"))
+        a21.cached_estimate(ws_a, "m1", {"a": 1}, f, "v2")
         assert len(est) == 2
     finally:
         a21.CACHE_DIR, a21._db_version = old
@@ -179,6 +224,18 @@ def t4_compact(tmp):
     assert a21.compact(h, "run_python", err, 11) == err
     assert a21.compact(h, "download_papers", "x" * 9000, 12) == "x" * 9000
     assert a21.compact(h, "run_analysis", '{"a": 1}', 13) == '{"a": 1}'
+    # a failed gate nested inside an output without a tool summary is returned in full
+    nested = json.dumps(dict(result=dict(gates=[dict(name="g1", passed=True), dict(name="g2", passed=False)]),
+                             filler=["z" * 200] * 30))
+    assert a21.compact(h, "run_three_optima", nested, 14) == nested
+    # sensitivity bounds the model rejects are results, kept in the summary, not a reason to stay verbose
+    sens2 = dict(sens, infeasible_bounds=[dict(parameter="p1", bound="low", error="ValueError: below ambient")])
+    out = json.loads(a21.compact(h, "run_sensitivity", json.dumps(sens2), 15))
+    assert out["status"] == "ok" and out["result"]["infeasible_bounds"][0]["parameter"] == "p1"
+    # a few very long lines: each kept once, shortened
+    long3 = "\n".join(f"row {i} " + "v" * 2000 for i in range(3))
+    c = a21.compact(h, "run_python", long3, 16)
+    assert [x[:5] for x in c.splitlines()] == ["row 0", "row 1", "row 2"] and len(c) < 1500
 
 
 def t5_chain(tmp):
@@ -196,6 +253,20 @@ def t5_chain(tmp):
     assert out["unchanged"] and len(h.calls) == n                          # stored result, nothing recomputed
     (h.ws / "basis.json").write_text('{"b":1,"a":{"x":2}}', encoding="utf-8")   # formatting only
     assert json.loads(h.b_check_model())["unchanged"]
+    # a new logged estimate (the source check reads estimates.json) or another record card is a real change
+    (h.ws / "estimates.json").write_text('{"e1": {"value": 1}}', encoding="utf-8")
+    assert "unchanged" not in json.loads(h.b_check_model())
+    assert json.loads(h.b_check_model())["unchanged"]
+    h.card = ("k", "p", None)
+    assert "unchanged" not in json.loads(h.b_check_model())
+    # a failing chained step stops the chain, is returned in full and named in next_action
+    h.b_run_sensitivity = lambda: json.dumps(dict(error="ValueError: model failed at a bound"))
+    (h.ws / "model.py").write_text("PARAMS = {'k': 4}\n", encoding="utf-8")
+    n = len(h.calls)
+    out = json.loads(h.b_check_model())
+    steps = out["chained"]["steps"]
+    assert steps[0] == "run_analysis: ok" and steps[1].startswith("run_sensitivity: FAILED") and len(steps) == 2, steps
+    assert "run_sensitivity" in out["chained"]["next_action"] and "assess_assumptions" not in h.calls[n:]
     h.closeout = True
     (h.ws / "model.py").write_text("PARAMS = {'k': 3}\n", encoding="utf-8")
     out = json.loads(h.b_check_model())
@@ -241,6 +312,74 @@ def t7_dft(tmp):
         a21.CACHE_DIR, dft_db._fetch = old
 
 
+class ToolTimeout(Exception):
+    pass
+
+
+TOOL_TIMEOUT_S = 900
+
+
+def run_with_deadline(fn, seconds):          # found by _chain through the class's module, as runner's is in a run
+    DEADLINES.append((getattr(fn, "__name__", "?"), seconds))
+    if getattr(fn, "__name__", "") == "slow_sensitivity":
+        raise ToolTimeout()
+    return fn()
+
+
+DEADLINES = []
+
+
+def t8_turns(tmp):
+    # literature stages follow the tool; leaving them (or coming back) stays an explicit set_stage
+    h = types.SimpleNamespace(stage="search", moves=[])
+    h.b_set_stage = lambda s, note: (h.moves.append(s), setattr(h, "stage", s))
+    assert a21.auto_stage(h, "screen_papers") == "screening" and h.stage == "screening"
+    assert a21.auto_stage(h, "screen_papers") is None
+    assert a21.auto_stage(h, "download_papers") == "download_ocr" and a21.auto_stage(h, "extract_papers") == "extraction"
+    assert a21.auto_stage(h, "search_papers") == "search"
+    h.stage = "parameters"
+    assert a21.auto_stage(h, "check_records") is None and a21.auto_stage(h, "search_papers") is None
+    assert a21.auto_stage(h, "write_file") is None and h.moves == ["screening", "download_ocr", "extraction", "search"]
+    src = (A / "runner.py").read_text(encoding="utf-8")
+    assert "a21.auto_stage(self, c.name)" in src
+    # extract_papers finishes OCR first (no ocr_papers turn); nothing to parse: no OCR call
+    s = Stub(tmp / "w8")
+    (s.ws / "pdf").mkdir()
+    (s.ws / "ocr").mkdir()
+    (s.ws / "pdf" / "p1.pdf").write_bytes(b"%PDF")
+    order = []
+    def fake_ocr():
+        order.append("ocr")
+        (s.ws / "ocr" / "p1.md").write_text("x", encoding="utf-8")
+        return json.dumps(dict(returncode=0, parsed_now=[{"f": "p1"}], from_library=[], md_files=["p1.md"]))
+    s.b_ocr_papers = fake_ocr
+    s.f_extract_papers = lambda *a: order.append("extract") or json.dumps(dict(extracted=[{"paper": "p1", "n": 3}]))
+    out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
+    assert order == ["ocr", "extract"] and out["ocr_first"]["parsed_now"] == 1 and out["extracted"][0]["n"] == 3
+    out = json.loads(s.b_extract_papers("r", "a", "b", "none", "s"))
+    assert order[2:] == ["extract"] and "ocr_first" not in out
+    s20 = Stub(tmp / "w8b", "A20")
+    s20.f_extract_papers = lambda *a: "{}"
+    s20.b_ocr_papers = lambda: order.append("ocr20") or "{}"
+    (s20.ws / "pdf").mkdir()
+    (s20.ws / "pdf" / "p1.pdf").write_bytes(b"%PDF")
+    s20.b_extract_papers("r", "a", "b", "none", "s")
+    assert "ocr20" not in order
+    # every chained step and check_model itself keep their own deadline; a timed-out step is named
+    h = Stub(tmp / "w8c")
+    _files(h.ws)
+    h.stage = "feedback"
+
+    def slow_sensitivity():
+        return "{}"
+    h.b_run_sensitivity = slow_sensitivity
+    DEADLINES.clear()
+    out = json.loads(h.b_check_model())
+    assert [d[1] for d in DEADLINES] == [900, 900, 900] and DEADLINES[0][0] == "_check_model", DEADLINES
+    assert out["chained"]["steps"][1].startswith("run_sensitivity: FAILED: timeout: run_sensitivity exceeded 900 s")
+    assert "check_model\" else 1" not in src and "chain_x = 6 if (c.name == \"check_model\"" in src
+
+
 def t6_wiring():
     assert bm.FEEDBACK_AMENDMENT >= "A21"
     src = (A / "runner.py").read_text(encoding="utf-8")
@@ -269,4 +408,6 @@ if __name__ == "__main__":
         print("6 wiring and generic text: PASS")
         t7_dft(tmp)
         print("7 open DFT databases (query_dft): PASS")
-    print("A21 validation: 7/7 PASS")
+        t8_turns(tmp)
+        print("8 fewer turns: literature stages from the tool, OCR inside extract_papers, per-step deadlines: PASS")
+    print("A21 validation: 8/8 PASS")

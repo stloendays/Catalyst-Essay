@@ -262,8 +262,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             ab = w.get("abstract_inverted_index") or {}
             abstract = " ".join(x for _, x in sorted((p, k) for k, ps in ab.items() for p in ps))[:350]
             loc = w.get("best_oa_location") or {}
+            # venue: the journal of publication (primary location), not the repository holding the open copy
+            pub = ((w.get("primary_location") or {}).get("source") or {})
             out.append(dict(doi=(w.get("doi") or "").replace("https://doi.org/", ""), year=w.get("publication_year"),
-                            title=w.get("title"), venue=(loc.get("source") or {}).get("display_name"),
+                            title=w.get("title"), venue=pub.get("display_name") or (loc.get("source") or {}).get("display_name"),
                             cites=w.get("cited_by_count"), has_pdf=bool(loc.get("pdf_url")), abstract=abstract))
         return json.dumps(drop_holdout(getattr(self, "holdout", None), out), ensure_ascii=False)
 
@@ -698,6 +700,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             for c in calls:
                 self._call_id = c.call_id
                 args = json.loads(c.arguments or "{}")
+                if self.build and c.call_id not in refused and getattr(self, "amendment", "") >= "A21":
+                    import a21
+                    a21.auto_stage(self, c.name)          # A21: literature stage follows the tool, no set_stage turn
                 t, w0 = time.time(), llm_route.waited_s()
                 allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
                            if self.build and lean_chem.enabled(self) else None)
@@ -738,8 +743,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                                   "f_" if self.full and hasattr(self, "f_" + c.name) else "t_")
                         sealed = seal_snapshot(self.ws) if (self.build and c.name in AGENT_WRITERS) else None
                         try:
+                            # A21: check_model may chain up to five timed steps, each with its own deadline inside
+                            chain_x = 6 if (c.name == "check_model" and getattr(self, "amendment", "") >= "A21") else 1
                             out_s = run_with_deadline(lambda: getattr(self, prefix + c.name)(**args),
-                                                      TOOL_TIMEOUT_S if (self.build and c.name in TIMED_TOOLS) else None)
+                                                      TOOL_TIMEOUT_S * chain_x if (self.build and c.name in TIMED_TOOLS) else None)
                         finally:
                             restored = seal_restore(self.ws, sealed) if sealed is not None else ''
                         out_s += restored
