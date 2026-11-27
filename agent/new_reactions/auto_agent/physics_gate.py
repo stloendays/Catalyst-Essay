@@ -167,13 +167,17 @@ def _shomate_integrals(coeff, T):
             a*math.log(t) + b*t + c*t*t/2 + d*t**3/3 - e/(2*t*t) + g)
 
 
+T_EXTRAP_MIN = 250.   # A21: ambient feeds (e.g. 288 K) were refused because NIST fits start at 298 K
+
+
 def species_thermo(species, T):
     """Return H (formation basis, J/mol) and S (J/mol/K), anchored at 298.15 K.
 
     Integrate each fit over its interval, preserving continuity and the tabulated
     formation enthalpy/S298 despite small rounding mismatches between NIST fits.
     Water's lowest gas fit starts at 500 K: explicitly extrapolate that fit down
-    to 298.15 K for the gas reference integral. Other out-of-range requests fail.
+    to 298.15 K for the gas reference integral. Other species extrapolate their
+    lowest fit down to 250 K (ambient feeds and coolers, A21); requests outside fail.
     Species without WebBook Shomate fits retain the original constant Cp298.
     """
     _number(T, positive=True)
@@ -181,7 +185,7 @@ def species_thermo(species, T):
     fits = SHOMATE.get(species)
     if not fits:
         return hf*1000 + cp*(T-T0), s0 + cp*math.log(T/T0)
-    minimum = T0 if species == "H2O" else fits[0][0]
+    minimum = T0 if species == "H2O" else min(fits[0][0], T_EXTRAP_MIN)
     if not minimum <= T <= fits[-1][1]:
         raise ValueError(f"thermo temperature {T:g} K outside {species} range [{minimum:g}, {fits[-1][1]:g}]")
     lo, hi = sorted((T0, T))
@@ -381,7 +385,9 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
     def heat():
         q = reaction_dH(nu, reactor["T_K"]) * (1e6 / formula_mw(product) / nu[product]) / 1e9
         duty = _number(reactor["heat_duty_GJ_per_t"])
-        require(duty >= .9 * q if q > 0 else duty <= .9 * q, f"reactor heat duty {duty:g}, reaction heat {q:g} GJ/t")
+        require(duty >= .9 * q if q > 0 else duty <= .9 * q,
+                f"reactor heat duty {duty:g} GJ/t; reaction heat at reactor T_K {reactor['T_K']:g} is {q:g} GJ/t, so the "
+                f"duty must be {'>=' if q > 0 else '<='} 0.9 x {q:g} = {.9 * q:g} GJ/t")
         if q > 0:
             supply = sum(_number(u["purchased_energy_GJ_per_t"], 0) + _number(u["internal_fuel_GJ_per_t"], 0) for u in units)
             require(supply >= duty, "reactor heat supply below duty")
