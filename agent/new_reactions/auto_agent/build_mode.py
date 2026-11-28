@@ -80,7 +80,7 @@ import a21
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A23"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first, A22 run-to-run consistency, A23 harness equipment list and accounting are on from these values
+FEEDBACK_AMENDMENT = "A23.1"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first, A22 run-to-run consistency, A23 harness equipment list and accounting are on from these values
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 

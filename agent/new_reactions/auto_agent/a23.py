@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 
 A23 = "A23"
+FURNACE_DUTY_AMENDMENT = "A23.1"
 HERE = Path(__file__).resolve().parent
 STEPS = (1.0, 0.5, 0.2, 0.1)          # fractions of the base step tried in turn on each side
 
@@ -57,6 +58,7 @@ def wrap_model(m, ws):
     card = _card(ws)
     hours = float(card.get("operating_hours_per_y") or 8000.0)
     cap = card.get("capacity_t_per_y")
+    furnace_duty = stamp(ws) >= FURNACE_DUTY_AMENDMENT
 
     def wrapped(fn):
         def call(*a, **k):
@@ -69,7 +71,7 @@ def wrap_model(m, ws):
             finally:
                 if not outer:
                     mi.stop_trace()
-            return equipment_auto.account(out, ws, hours, cap, calls)
+            return equipment_auto.account(out, ws, hours, cap, calls, furnace_duty=furnace_duty)
         call.__name__ = getattr(fn, "__name__", "plant_cost")
         call.__wrapped__ = fn
         return call
@@ -167,4 +169,8 @@ The impact map moves a parameter by +-10 % only inside its valid range and repor
 
 
 def install(h):
+    if getattr(h, "amendment", "") >= FURNACE_DUTY_AMENDMENT:
+        return PROMPT + ("\nFor a fired heater, record absorbed thermal duty as heat_duty_GJ_per_t. "
+                         "Record the fuel split separately and use power_GJ_per_t only for actual shaft work. "
+                         "Furnace capital is checked against absorbed duty, including heat supplied by internal fuel.\n")
     return PROMPT

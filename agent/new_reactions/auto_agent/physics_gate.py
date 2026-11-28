@@ -14,7 +14,7 @@ MIN_PRIMARY_EFFICIENCY = .30  # Minimum primary-energy-to-shaft conversion effic
 BOUNDARY_STATE_RTOL = .01  # Boundary inlet pressure and temperature agreement.
 EXOTHERMIC_PREHEAT_FRACTION = .05  # Purchased preheat fraction requiring external evidence.
 COMPRESSOR_CAPEX_PER_KW = (200, 8000)  # Installed compressor capital per shaft kW.
-FURNACE_CAPEX_PER_KW = (50, 3000)  # Installed furnace capital per purchased-duty kW.
+FURNACE_CAPEX_PER_KW = (50, 3000)  # Installed furnace capital per kW of duty (legacy: purchased duty).
 ZERO_DUTY_TYPES = ("regenerator", "furnace", "separation")  # Zero energy/heat duty needs measured/published evidence.
 ZERO_DUTY_EPS = 1e-6  # GJ/t below which a unit counts as zero duty.
 T0 = 298.15
@@ -491,7 +491,12 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
             for u in units:
                 if u["type"] not in ("compressor", "furnace"):
                     continue
-                duty = u["power_GJ_per_t"] if u["type"] == "compressor" else u["purchased_energy_GJ_per_t"]
+                if u["type"] == "compressor":
+                    duty = u["power_GJ_per_t"]
+                elif (out.get("accounting") or {}).get("furnace_capex_basis") == "absorbed_duty":
+                    duty = u["furnace_absorbed_GJ_per_t"]
+                else:
+                    duty = u["purchased_energy_GJ_per_t"]
                 kw = duty * capacity / hours / .0036
                 if kw <= 0:
                     require(u["capex_usd"] == 0, "nonzero equipment capital at zero power")

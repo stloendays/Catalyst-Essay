@@ -108,6 +108,25 @@ def _absorbed(u, fuel):
     return d if d > 0 else FIRED_EFF * fuel
 
 
+def _set_furnace_duty(u):
+    """Keep absorbed heat distinct from the utilities that supply it."""
+    if _low(u, "type") != "furnace":
+        return
+    internal = _n(u.get("internal_fuel_GJ_per_t"))
+    fired = _n(u.get("fuel_fired_GJ_per_t"))
+    duty = _absorbed(u, 0)
+    legacy_power = _n(u.get("power_GJ_per_t"))
+    burns_fuel = internal > 0 or fired > 0 or _n(u.get("purchased_fuel_GJ_per_t")) > 0
+    explicit_zero_electricity = u.get("electricity_GJ_per_t") == 0
+    duplicates_duty = math.isclose(legacy_power, duty, rel_tol=1e-9, abs_tol=1e-12)
+    if (burns_fuel and duty > 0 and legacy_power > 0 and not _n(u.get("shaft_power_GJ_per_t"))
+            and (explicit_zero_electricity or duplicates_duty)):
+        # A fired heater can carry a legacy thermal value in the generic power field.
+        u["power_GJ_per_t"] = 0.0
+    fuel = fired or (internal + fuel_purchase(u))
+    u["furnace_absorbed_GJ_per_t"] = duty or _absorbed(u, fuel) or electricity(u)
+
+
 def _electric_heater(u):
     return (_n(u.get("electricity_GJ_per_t")) > 0 and _shaft(u) <= 0 and _cooling(u) <= 0 and not _separator(u)
             and _low(u, "boundary_role") not in NO_MACHINE_ROLES and _low(u, "type") not in ("compressor", "pump"))
@@ -337,7 +356,7 @@ def _prices(ws):
     return None, None
 
 
-def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None):
+def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, furnace_duty=False):
     """Replace capital, energy and the balance fields of one plant_cost output by the harness accounting (in place)."""
     if not isinstance(out, dict) or out.get("accounting"):
         return out
@@ -353,6 +372,9 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None):
                  balances={k: bal.get(k) for k in ("capex_usd", "energy_GJ_per_t", "capacity_t_per_y", "operating_hours_per_y")},
                  unit_capex={u.get("name"): u.get("capex_usd") for u in units},
                  unit_purchased={u.get("name"): u.get("purchased_energy_GJ_per_t") for u in units})
+    if furnace_duty:
+        for u in units:
+            _set_furnace_duty(u)
     items = [it for u in units for it in unit_items(u, tph)] + reactor_items(physics, units, tph)
     add, fails = closures(out, items, units, tph, ws)
     titems, tmsgs = trace_audit(calls, units, tph)
@@ -410,6 +432,7 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None):
                                 capital_usd_per_t=parts["capital"], agent_capital_usd_per_t=old_cap, method=METHOD)
     out["accounting"] = dict(
         method=METHOD, primary_efficiency=PRIMARY_EFF, grass_roots_usd=total, bare_module_usd=cbm,
+        **({"furnace_capex_basis": "absorbed_duty"} if furnace_duty else {}),
         capex_usd_per_t_y=total / cap,
         equipment=[{k: (round(v, 6) if isinstance(v, float) else v) for k, v in i.items()} for i in items],
         energy=dict(electricity_final_GJ_per_t=elec, purchased_fuel_GJ_per_t=fuel, internal_fuel_GJ_per_t=internal,

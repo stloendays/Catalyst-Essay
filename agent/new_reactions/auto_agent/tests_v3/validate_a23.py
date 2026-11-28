@@ -151,6 +151,43 @@ def t5_accounting(tmp):
     assert again["cost_usd_per_t"] == out["cost_usd_per_t"]
 
 
+def t9_internal_fuel_furnace(tmp):
+    duty = 15.5
+    furnace = dict(name="furnace", type="furnace", duty_GJ_per_t=duty,
+                   power_GJ_per_t=duty, electricity_GJ_per_t=0.0,
+                   internal_fuel_GJ_per_t=duty / ea.FIRED_EFF,
+                   purchased_energy_GJ_per_t=0.0)
+    out = ea.account(_plant([dict(furnace)]), tmp, furnace_duty=True)
+    acc = out["accounting"]
+    (unit,) = out["physics"]["units"]
+    assert unit["furnace_absorbed_GJ_per_t"] == duty
+    assert 50 < unit["capex_usd"] / ea.cf._kw(duty, TPH) < 3000
+    assert unit["purchased_energy_GJ_per_t"] == 0.0
+    assert acc["energy"]["electricity_final_GJ_per_t"] == 0.0
+    assert acc["energy"]["internal_fuel_GJ_per_t"] == furnace["internal_fuel_GJ_per_t"]
+    assert [item["kind"] for item in acc["equipment"]] == ["fired_heater"]
+
+    scaled = dict(furnace, power_GJ_per_t=duty * ea.PRIMARY_EFF)
+    scaled_result = ea.account(_plant([scaled]), tmp, furnace_duty=True)
+    assert scaled_result["balances"]["electricity_GJ_per_t"] == 0.0
+
+    shaft_driven = dict(furnace, shaft_power_GJ_per_t=0.2, power_GJ_per_t=0.2,
+                        electricity_GJ_per_t=0.2)
+    shaft_result = ea.account(_plant([shaft_driven]), tmp, furnace_duty=True)
+    assert shaft_result["balances"]["electricity_GJ_per_t"] == 0.2
+
+    legacy = ea.account(_plant([dict(furnace)]), tmp)
+    assert legacy["accounting"]["energy"]["electricity_final_GJ_per_t"] == duty
+    assert "furnace_capex_basis" not in legacy["accounting"]
+
+    mixed = dict(furnace, power_GJ_per_t=0.2, electricity_GJ_per_t=0.2,
+                 purchased_fuel_GJ_per_t=2.0, fuel_fired_GJ_per_t=duty / ea.FIRED_EFF)
+    mix = ea.account(_plant([mixed]), tmp, furnace_duty=True)
+    assert mix["balances"]["electricity_GJ_per_t"] == 0.2
+    assert mix["balances"]["purchased_fuel_GJ_per_t"] == 2.0
+    assert mix["physics"]["units"][0]["furnace_absorbed_GJ_per_t"] == duty
+
+
 def t6_bounded(tmp):
     import a22_impact
     m = types.SimpleNamespace(PARAMS={"design.recovery": 0.95, "x.broken": 1.0})
@@ -173,7 +210,7 @@ def t6_bounded(tmp):
 def t7_wiring(tmp):
     import build_mode
     import a22
-    assert build_mode.FEEDBACK_AMENDMENT == "A23"
+    assert build_mode.FEEDBACK_AMENDMENT == a23.FURNACE_DUTY_AMENDMENT
     ws = tmp / "stamp"
     ws.mkdir()
     (ws / "build_version.json").write_text(json.dumps({"version": "V3.6-hybrid-workflow", "amendment": "A23"}), encoding="utf-8")
