@@ -49,7 +49,18 @@ def _cost(m):
         return None
 
 
-def compute(ws, m, ref, recs):
+def _cost_err(m):
+    """(cost or None, error text) for the A23 bounded steps."""
+    try:
+        c = float(m.reference()["cost_usd_per_t"])
+        return (c, "") if math.isfinite(c) else (None, "non-finite cost")
+    except Exception as e:  # noqa: BLE001
+        return None, f"{type(e).__name__}: {str(e)[:120]}"
+
+
+def compute(ws, m, ref, recs, bounded=False):
+    """bounded (A23): steps stay inside the parameter's valid range (a23.bounded_elasticity); the refusals are reported as
+    domain limits and UNSTABLE is kept for failures or explosions inside the range."""
     import a22
     ws = Path(ws)
     C = float(ref["cost_usd_per_t"])
@@ -70,6 +81,12 @@ def compute(ws, m, ref, recs):
             continue
         hi = lo = None
         step = STEP_T if (k.lower().endswith(("_k", ".t_k")) or "temperature" in k.lower()) else STEP
+        if bounded:
+            import a23
+            E, unstable, note = a23.bounded_elasticity(m, k, v, C, step, _cost_err)
+            params.append(dict(parameter=k, type=typ[k], elasticity=(round(E, 4) if not unstable else None),
+                               unstable=unstable, note=note))
+            continue
         try:
             m.PARAMS[k] = v * (1 + step)
             hi = _cost(m)
@@ -103,6 +120,8 @@ def compute(ws, m, ref, recs):
             try:
                 for f in (1 + STEP, 1 - STEP):
                     m.PARAMS[k] = v * f
+                    if bounded and _cost(m) is None:     # A23: a step outside the valid range moves nothing
+                        continue
                     after, ia = costs(), (a22.ideal_cost(m) or 0.0)
                     if a22.rank_changed(base, after, ib, ia):
                         changed = True
@@ -119,7 +138,8 @@ def compute(ws, m, ref, recs):
                high_parts=[k for k, v in parts.items() if v is not None and abs(v) > HIGH_PART],
                catalyst_dependent_share=round(dep_share, 5) if dep_share is not None else None,
                high=[p for p in params if p["tier"] == "HIGH"], low=[p["parameter"] for p in params if p["tier"] == "LOW"],
-               moves_ranking=moved, rule=f"E = (C(1.1p) - C(0.9p)) / (0.2 C); HIGH if |E| >= {HIGH_E} or it moves the ranking")
+               moves_ranking=moved, rule=f"E = (C(1.1p) - C(0.9p)) / (0.2 C); HIGH if |E| >= {HIGH_E} or it moves the ranking"
+               + ("; A23: steps inside the valid range (shortened to 5/2/1 % or one-sided at a domain limit)" if bounded else ""))
     (ws / FILE).write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
     return doc
 

@@ -26,21 +26,10 @@ import plant_framework as fw  # noqa: E402
 
 
 def load_model(run):
-    spec = importlib.util.spec_from_file_location(f"m{time.time_ns()}", Path(run) / "model.py")
-    m = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(Path(run)))
-    prior = sys.modules.pop("atomic", None)
-    try:
-        if (Path(run) / "atomic.py").exists():
-            from atomic_layer import load_atomic
-            sys.modules["atomic"] = load_atomic(Path(run))
-        exec(compile((Path(run)/"model.py").read_text(encoding="utf-8"), str(Path(run)/"model.py"), "exec"), m.__dict__)
-    finally:
-        sys.path.pop(0)
-        sys.modules.pop("atomic", None)
-        if prior is not None:
-            sys.modules["atomic"] = prior
-    return m
+    """A23: every build in isolation (fresh private library copies, so one build's changes to the library cannot reach the
+    next) and with the accounting of its own amendment (A23 harness accounting, A22 capital program)."""
+    import a23
+    return a23.load_build(Path(run), name=f"m{time.time_ns()}")
 
 
 def common_records(rx, runs=None):
@@ -337,51 +326,55 @@ def main(rx, runs, holdout_path=None, output_dir=None):
         hand = {}
     builds = {}
     for run in runs:
-        m = load_model(run)
-        ref = m.reference()
-        costs = {}
-        for x in recs:
-            try:
-                costs[x["key"]] = m.plant_cost({k: v for k, v in x.items() if k not in ("key", "rec")})["cost_usd_per_t"]
-            except Exception:  # noqa: BLE001
-                costs[x["key"]] = math.nan
-        an_path = Path(run) / "analysis.json"
-        a = json.loads(an_path.read_text(encoding="utf-8")) if an_path.exists() else {}
-        ok = {k: v for k, v in costs.items() if math.isfinite(v)}
-        cheapest = min(ok, key=ok.get) if ok else None
-        allt = evaluate_targets(ref, hold.get("targets", {}), run)
-        tea = {k: v for k, v in allt.items() if not hold["targets"][k].get("group")}
-        grouped = {k: v for k, v in allt.items() if hold["targets"][k].get("group")}
-        n_in = sum(1 for v in tea.values() if v["within"])
-        far = [k for k, v in tea.items() if v["model"] is not None and
-               (abs(v["model"]-v["target"]) > 2*v["tol_abs"] if "tol_abs" in v else
-                not within(v["model"], v["target"], [x * 2 for x in v["tol"]] if isinstance(v["tol"], list) else v["tol"] * 2))]
-        builds[str(run)] = dict(reference_cost=ref["cost_usd_per_t"], parts=ref["parts"], largest=max(ref["parts"], key=ref["parts"].get),
-                                cheapest_common=cheapest, cheapest_catalyst=next((x["catalyst"] for x in recs if x["key"] == cheapest), None),
-                                n_costed=len(ok), top_attribution=max(a.get("attribution_share", {"?": 0}), key=a.get("attribution_share", {"?": 0}).get),
-                                spearman_vs_hand=spearmanr([ok[k] for k in ok if k in hand], [hand[k] for k in ok if k in hand]).statistic if len(set(ok) & set(hand)) > 2 else None,
-                                tea=tea, tea_within=n_in, tea_n=len(tea), tea_far=far,
-                                tea_pass=(n_in >= hold["pass_rule"]["min_within"] and not far) if tea else None,
-                                # pass_rule text generalized: all within / all but one within, none beyond twice tolerance
-                                tea_verdict=(None if not tea else "pass" if n_in == len(tea) else
-                                             "partial" if n_in == len(tea) - 1 and not far else "fail"),
-                                group_targets=grouped,
-                                attribution_share=a.get("attribution_share"),
-                                costs=costs)
-        try:   # per-unit engineering ledgers of the reference plant (V3.3.1 audit; evaluation side, read-only)
-            import importlib.util as _iu   # the harness library by path: a build's own frozen unitops.py may shadow it
-            _sp = _iu.spec_from_file_location("harness_unitops", HERE / "unitops.py")
-            _uo = _iu.module_from_spec(_sp)
-            _sp.loader.exec_module(_uo)
-            energy_ledger, capex_ledger = _uo.energy_ledger, _uo.capex_ledger
-            units = ref["physics"]["units"]
-            builds[str(run)]["energy_ledger"] = energy_ledger(units)
-            builds[str(run)]["capex_ledger"] = capex_ledger(units, ref["balances"]["capacity_t_per_y"])
-        except (KeyError, TypeError, ValueError, ZeroDivisionError, ImportError):
-            pass
-        if hold.get("hidden_reference", {}).get("atomic") == "nh3_harness_decomposition":
-            builds[str(run)]["hidden_atomic_reference"] = hidden_atomic_reference(run, hold)
-    keys = list(builds)
+        try:   # A23: one build that raises is recorded with its error; the others are evaluated
+            m = load_model(run)
+            ref = m.reference()
+            costs = {}
+            for x in recs:
+                try:
+                    costs[x["key"]] = m.plant_cost({k: v for k, v in x.items() if k not in ("key", "rec")})["cost_usd_per_t"]
+                except Exception:  # noqa: BLE001
+                    costs[x["key"]] = math.nan
+            an_path = Path(run) / "analysis.json"
+            a = json.loads(an_path.read_text(encoding="utf-8")) if an_path.exists() else {}
+            ok = {k: v for k, v in costs.items() if math.isfinite(v)}
+            cheapest = min(ok, key=ok.get) if ok else None
+            allt = evaluate_targets(ref, hold.get("targets", {}), run)
+            tea = {k: v for k, v in allt.items() if not hold["targets"][k].get("group")}
+            grouped = {k: v for k, v in allt.items() if hold["targets"][k].get("group")}
+            n_in = sum(1 for v in tea.values() if v["within"])
+            far = [k for k, v in tea.items() if v["model"] is not None and
+                   (abs(v["model"]-v["target"]) > 2*v["tol_abs"] if "tol_abs" in v else
+                    not within(v["model"], v["target"], [x * 2 for x in v["tol"]] if isinstance(v["tol"], list) else v["tol"] * 2))]
+            builds[str(run)] = dict(reference_cost=ref["cost_usd_per_t"], parts=ref["parts"], largest=max(ref["parts"], key=ref["parts"].get),
+                                    cheapest_common=cheapest, cheapest_catalyst=next((x["catalyst"] for x in recs if x["key"] == cheapest), None),
+                                    n_costed=len(ok), top_attribution=max(a.get("attribution_share", {"?": 0}), key=a.get("attribution_share", {"?": 0}).get),
+                                    spearman_vs_hand=spearmanr([ok[k] for k in ok if k in hand], [hand[k] for k in ok if k in hand]).statistic if len(set(ok) & set(hand)) > 2 else None,
+                                    tea=tea, tea_within=n_in, tea_n=len(tea), tea_far=far,
+                                    tea_pass=(n_in >= hold["pass_rule"]["min_within"] and not far) if tea else None,
+                                    # pass_rule text generalized: all within / all but one within, none beyond twice tolerance
+                                    tea_verdict=(None if not tea else "pass" if n_in == len(tea) else
+                                                 "partial" if n_in == len(tea) - 1 and not far else "fail"),
+                                    group_targets=grouped,
+                                    attribution_share=a.get("attribution_share"),
+                                    costs=costs)
+            try:   # per-unit engineering ledgers of the reference plant (V3.3.1 audit; evaluation side, read-only)
+                import importlib.util as _iu   # the harness library by path: a build's own frozen unitops.py may shadow it
+                _sp = _iu.spec_from_file_location("harness_unitops", HERE / "unitops.py")
+                _uo = _iu.module_from_spec(_sp)
+                _sp.loader.exec_module(_uo)
+                energy_ledger, capex_ledger = _uo.energy_ledger, _uo.capex_ledger
+                units = ref["physics"]["units"]
+                builds[str(run)]["energy_ledger"] = energy_ledger(units)
+                builds[str(run)]["capex_ledger"] = capex_ledger(units, ref["balances"]["capacity_t_per_y"])
+            except (KeyError, TypeError, ValueError, ZeroDivisionError, ImportError):
+                pass
+            if hold.get("hidden_reference", {}).get("atomic") == "nh3_harness_decomposition":
+                builds[str(run)]["hidden_atomic_reference"] = hidden_atomic_reference(run, hold)
+        except Exception as e:  # noqa: BLE001
+            builds[str(run)] = dict(error=f"{type(e).__name__}: {str(e)[:300]}", costs={})
+    errors = {Path(k).name: v["error"] for k, v in builds.items() if "error" in v}
+    keys = [k for k in builds if "error" not in builds[k]]
     pair = {}
     for a_, b_ in combinations(keys, 2):
         k = [x for x in builds[a_]["costs"] if math.isfinite(builds[a_]["costs"][x]) and math.isfinite(builds[b_]["costs"][x])]
@@ -403,6 +396,8 @@ def main(rx, runs, holdout_path=None, output_dir=None):
     out = dict(rxn=rx, builds={k: {kk: vv for kk, vv in v.items() if kk != "costs"} for k, v in builds.items()},
                agreement=concl, primary_build_median_reference=median_build, holdout_pass_rule=hold["pass_rule"])
     out["common_record_count"] = len(recs)
+    if errors:
+        out["build_errors"] = errors
     dest = Path(output_dir) if output_dir else HERE / "evaluation"
     dest.mkdir(exist_ok=True, parents=True)
     (dest / f"{rx}_builds.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")

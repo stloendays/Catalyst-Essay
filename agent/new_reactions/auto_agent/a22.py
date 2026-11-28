@@ -479,7 +479,11 @@ def hours(ws):
 
 
 def wrap_model(m, ws):
-    """A22: capital of every plant_cost / reference output from the fixed program (capex_fixed.py)."""
+    """A22: capital of every plant_cost / reference output from the fixed program (capex_fixed.py); A23 builds get the
+    harness equipment list and accounting instead (a23.wrap_model)."""
+    import a23
+    if a23.on_ws(ws):
+        return a23.wrap_model(m, ws)
     import capex_fixed
     return capex_fixed.wrap(m, hours(ws))
 

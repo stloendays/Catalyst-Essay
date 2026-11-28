@@ -80,7 +80,7 @@ import a21
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A22"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first, A22 run-to-run consistency are on from these values
+FEEDBACK_AMENDMENT = "A23"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first, A22 run-to-run consistency, A23 harness equipment list and accounting are on from these values
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -118,6 +118,12 @@ def a22_on(h):
     """A22 run-to-run consistency (A22+)."""
     import a22
     return a22.a22_on(h)
+
+
+def a23_on(h):
+    """A23 harness equipment list, independent accounting, isolated model loads (A23+)."""
+    import a23
+    return a23.a23_on(h)
 
 
 def modeling_brief(h):
@@ -743,6 +749,11 @@ class BuildMixin:
 
     # ---------------- model contract
     def _load_model(self):
+        if a23_on(self):                       # A23: isolated load (fresh library copies, patch record) + accounting
+            import a23
+            import model_isolation
+            mod = model_isolation.load(self.ws)
+            return a23.wrap_model(mod, self.ws)
         spec = importlib.util.spec_from_file_location(f"agent_model_{time.time_ns()}", self.ws / "model.py")
         mod = importlib.util.module_from_spec(spec)
         sys.path.insert(0, str(self.ws))
@@ -1011,6 +1022,13 @@ class BuildMixin:
                     fails.setdefault(k, []).extend(v)
             except Exception as e:  # noqa: BLE001
                 fails.setdefault("a22", []).append(f"A22 checks could not run: {type(e).__name__}: {str(e)[:200]}")
+        if a23_on(self) and ref is not None:   # A23: library patches, equipment closures and unit-operation trace
+            import a23
+            try:
+                for k, v in a23.check(self, m, ref).items():
+                    fails.setdefault(k, []).extend(v)
+            except Exception as e:  # noqa: BLE001
+                fails.setdefault("a23", []).append(f"A23 checks could not run: {type(e).__name__}: {str(e)[:200]}")
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
@@ -1037,11 +1055,13 @@ class BuildMixin:
         res["input_fingerprint"] = self._fingerprint()
         if self.build_version >= "V3.3.1":
             write_ledgers(self.ws, ref)
+        if a23_on(self) and ref is not None and ref.get("accounting"):   # A23: the harness equipment list and accounting
+            (self.ws / "accounting.json").write_text(json.dumps(ref["accounting"], indent=1, default=str), encoding="utf-8")
         (self.ws / "model_check.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
         if a22_on(self) and res.get("passed"):  # A22: impact map (cost shares, elasticities, ranking movers)
             try:
                 import a22_impact
-                a22_impact.compute(self.ws, m, ref, recs)
+                a22_impact.compute(self.ws, m, ref, recs, bounded=a23_on(self))   # A23: steps inside the valid range
                 res["impact_map"] = a22_impact.summary(self.ws)
             except Exception as e:  # noqa: BLE001
                 res["impact_map"] = f"impact map could not be computed: {type(e).__name__}: {str(e)[:200]}"

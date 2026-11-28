@@ -593,6 +593,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             import a22
             if a22.a22_on(self):                   # A22: task card, consistency checks, near-tie ranking
                 instructions += a22.install(self, self.build)
+                import a23
+                if a23.a23_on(self):               # A23: harness equipment list and accounting
+                    instructions += a23.install(self)
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],

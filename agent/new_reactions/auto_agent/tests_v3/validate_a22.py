@@ -257,7 +257,7 @@ def t9_wiring(tmp):
         del sys.modules[k]                     # workspace copies loaded by a replay must not shadow the harness
     import build_mode as bm
     import a20
-    assert bm.FEEDBACK_AMENDMENT == "A22"
+    assert bm.FEEDBACK_AMENDMENT >= "A22"     # A23 and later keep A22 on
     h = types.SimpleNamespace(amendment="A22", build_version="V3.6-hybrid-workflow", ws=tmp)
     import registry
     if registry.enabled(h):

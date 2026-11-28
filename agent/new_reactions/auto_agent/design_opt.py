@@ -93,11 +93,16 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
     # harness modules first: a workspace file with a harness module's name (an agent's compatibility copy of
     # unitops_equipment, 2026-11-27: every hybrid design search failed on it since A21) must not replace them
     import registry, interfaces, unitops_equipment  # noqa: E401,F401
-    sys.path.insert(0, str(ws))
-    spec = importlib.util.spec_from_file_location('design_model', ws / 'model.py')
-    m = importlib.util.module_from_spec(spec)
-    with contextlib.redirect_stdout(io.StringIO()):
-        spec.loader.exec_module(m)
+    import a23
+    if a23.on_ws(ws):                            # A23: isolated load, fresh library copies
+        import model_isolation
+        m = model_isolation.load(ws, name='design_model', quiet=True)
+    else:
+        sys.path.insert(0, str(ws))
+        spec = importlib.util.spec_from_file_location('design_model', ws / 'model.py')
+        m = importlib.util.module_from_spec(spec)
+        with contextlib.redirect_stdout(io.StringIO()):
+            spec.loader.exec_module(m)
     if (ws / 'task_card.json').exists():         # A22: capital from the fixed program, as check_model sees it
         import a22
         a22.wrap_model(m, ws)
