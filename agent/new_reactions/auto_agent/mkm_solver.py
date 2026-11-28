@@ -18,6 +18,11 @@ from scipy.integrate import solve_ivp
 from scipy.special import softmax
 
 KB = 8.617333262145e-5
+MAX_RHS_CALLS = 100000     # A22 round amendment A1: effort limit of the BDF fallback (a converging case used 1.6e4)
+
+
+class _EffortLimit(Exception):
+    pass
 H_EV_S = 4.135667696e-15
 
 
@@ -96,13 +101,24 @@ def solve(spec, drc=True):
     if solution is None:
         method = "BDF+root"
         # Integrate log(theta_i / vacancy) with a common rate scaling.
+        calls = [0]
+
         def rhs(_, z):
+            # A22 round amendment A1 (2026-11-28): bounded integration effort; an unreachable steady state raises
+            # below instead of integrating for hours (nh3dec_a22_r1)
+            calls[0] += 1
+            if calls[0] > MAX_RHS_CALLS:
+                raise _EffortLimit()
             theta, vacancy = decode(z)
             dt = nu @ rates(theta, vacancy) / scale
             return dt / np.maximum(theta, 1e-100) + np.dot(sites, dt)/max(vacancy, 1e-100)
         z = np.full(len(names), -2.)
         for horizon in (1e2, 1e4, 1e6):
-            result = solve_ivp(rhs, (0, horizon), z, method="BDF", rtol=1e-8, atol=1e-10)
+            try:
+                result = solve_ivp(rhs, (0, horizon), z, method="BDF", rtol=1e-8, atol=1e-10)
+            except _EffortLimit:
+                raise RuntimeError(f"MKM did not reach steady state (integration stopped after {MAX_RHS_CALLS} "
+                                   f"rate evaluations at gases {gases})") from None
             z = result.y[:, -1]
             candidate = root(residual, z)
             if np.linalg.norm(residual(candidate.x), np.inf) < 1e-10:

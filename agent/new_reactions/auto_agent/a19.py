@@ -425,9 +425,14 @@ def _deterministic_tools(h):
         if hasattr(h, "b_check_atomic"):
             steps.append(("check_atomic", h.b_check_atomic))
         steps.append(("run_three_optima", h.b_run_three_optima))
+    # A22 round amendment A1 (2026-11-28): each step keeps the tool deadline (TOOL_TIMEOUT_S, runner); without it a
+    # check_atomic that never ends held nh3dec_a22_r1 in the close-out at full CPU
+    import sys
+    mod = sys.modules.get(type(h).__module__)
+    deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
     for name, fn in steps:
         try:
-            out = fn()
+            out = deadline(fn, limit) if deadline and limit else fn()
             log.append(f"{name}: ok" if not str(out).startswith("refused") else f"{name}: {str(out)[:160]}")
         except Exception as e:  # noqa: BLE001
             log.append(f"{name}: {type(e).__name__}: {str(e)[:160]}")

@@ -74,18 +74,20 @@ def check_atomic(h):
             optimum(a, grid, a.ATOMIC["lab_conditions"])
         if peak["grid_index"] in (0, len(grid)-1) and not a.ATOMIC.get("no_volcano_reason", "").strip():
             failures.append("volcano: endpoint optimum needs no_volcano_reason")
-        # Change a product activity to construct two compositions with dG/RT = +/- 2.
+        # Construct two compositions with dG/RT = +/- 2 by giving all products one common pressure (reactants as in
+        # the condition). A22 round amendment A1 (2026-11-28): the earlier test moved the first product alone, which
+        # from a product-free inlet gave e.g. N2 = 7e32 bar (nh3dec_a22_r1) where the MKM steady state is not reachable.
         nu = a.ATOMIC["overall"]
         t = cond["T_K"]
         dg0 = sum(v*(lambda hs: hs[0]-t*hs[1])(species_thermo(s, t)) for s, v in nu.items())
         p = {s: max(cond["p_bar"].get(s, 0), 1e-8) for s in nu}
-        sp = next(s for s, v in nu.items() if v > 0)
-        other = sum(v*math.log(p[s]) for s, v in nu.items() if s != sp)
+        products = [s for s, v in nu.items() if v > 0]
+        other = sum(v*math.log(p[s]) for s, v in nu.items() if v < 0)
         for sign in (-1, 1):
-            logp = (sign*2-dg0/(R*t)-other)/nu[sp]
+            logp = (sign*2-dg0/(R*t)-other)/sum(nu[s] for s in products)
             if abs(logp) > 650:
                 raise ValueError("equilibrium test pressure out of representable range")
-            trial = dict(p, **{sp: math.exp(logp)})
+            trial = dict(p, **{s: math.exp(logp) for s in products})
             for d in (grid[0], peak["D"], grid[-1]):
                 rate = float(a.net_tof(float(d), t, trial))
                 lt = float(a.logtof(float(d), t, trial))
