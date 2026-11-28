@@ -1,0 +1,16 @@
+{
+ "id": "A22-BLIND3-A1",
+ "written": "2026-11-28T11:58:38",
+ "amends": "PREREG_A22_BLIND3.json",
+ "written_by": "main session (Claude), 2026-11-28",
+ "change": "Harness defect, not the agent's work. nh3dec_a22_r1 (runner pid 28060, started 2026-11-28T09:27:23) reached model_check passed and the A18 feedback stop at turn 170 (16.51 USD list price with cached input, 96 min); in the A19 close-out the harness reran check_atomic without the 900 s tool deadline and it did not end (from about 11:26 at full CPU, no file written, no model call). Cause, reproduced on a copy of the workspace: the check_atomic thermodynamic-direction test built its dG/RT = +/-2 compositions by moving the first product alone; from the product-free inlet of the agent's condition (H2 1e-8 bar) this gave N2 = 7.1e32 bar at 1123 K, where the MKM root failed at saturated N* coverage and the BDF fallback of mkm_solver had no effort limit. Fix (generic, commit 3bc02563): (1) the test gives all products one common pressure (the same dG/RT = +/-2); (2) the BDF fallback stops after 100000 rate evaluations with 'MKM did not reach steady state'; (3) the close-out's deterministic tools keep TOOL_TIMEOUT_S as the agent's calls and the A21 chain do. Replay on the r1 workspace copy: check_atomic passes in 1.9 s; the 7.1e32-bar case stops after 24.8 s. mkm_solver_validate PASS; V3.6 acceptance 23/23. No modelling instruction, gate threshold, price, holdout, target or tolerance changes. nh3dec_a22_r1 was stopped by the main session (PID-based) and is repeated as nh3dec_a22_r1b under the fixed files; the r1 directory is kept unchanged and both attempts are reported.",
+ "interrupted": [
+  "nh3dec_a22_r1"
+ ],
+ "frozen_sha256": {
+  "a19.py": "ef8abb4496bb8cc2787435ef497a971d8e9bb7def3deb44371b4a65d47074d1e",
+  "atomic_layer.py": "e025ee5ac01d6d5ed82231915e97d82d6bb2225b0a768ef76450d40c6b638ec0",
+  "mkm_solver.py": "fbf038743025ca4ed51001708ca30157ef6e6645bcc7e8c9fbe0fb164daf46a4"
+ },
+ "code_commit": "3bc02563"
+}
