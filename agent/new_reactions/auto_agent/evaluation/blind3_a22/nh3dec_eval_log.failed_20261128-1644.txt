@@ -1,0 +1,17 @@
+
+--- stderr ---
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "D:\璁烘枃-AI4S\wt-v34\agent\new_reactions\auto_agent\evaluate_builds.py", line 341, in main
+    ref = m.reference()
+          ^^^^^^^^^^^^^
+  File "D:\agent_runs\nh3dec_a22_r2\model.py", line 67, in reference
+    rec={'paper':'industrial reference','T_K':773.15,'P_bar':1.01325,'X':.875,'S':1.,'r':3.544128,'y_key':1.,'y_cofeed':0.,'t_cycle_h':8000.,'components':[['Co',29.7],['Ba',4.1]],'catalyst':'Co-Ba/Y2O3'};out={'name':'33 kt/y shared-design ammonia cracker','record':rec};out.update(plant_cost(rec));return out
+                                                                                                                                                                                                                                                                                         ^^^^^^^^^^^^^^^
+  File "D:\agent_runs\nh3dec_a22_r2\model.py", line 63, in plant_cost
+    rr=dict(rec);rr['t_cycle_h']=_cycle_for(rr);out=_calculate(rr);old=out['physics']['units'];u={x['name']:x for x in old};pe=PARAMS['basis.utilities.primary_efficiency'];vap=u['Ammonia vaporizer'];trim=u['Electric trim heater'];cool=u['Cooling-water system'];evap_e=vap['purchased_energy_GJ_per_t']*pe;trim_e=trim['purchased_energy_GJ_per_t']*pe;cool_e=cool['purchased_energy_GJ_per_t']*pe
+                                                    ^^^^^^^^^^^^^^
+  File "D:\agent_runs\nh3dec_a22_r2\model.py", line 46, in _calculate
+    efin=pump+latent/p['unit.electric_heater_efficiency']+trim/p['unit.electric_heater_efficiency']+cu['electricity_GJ_per_t']+ps['electricity_GJ_per_t']; units=[]
+         ~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+TypeError: unsupported operand type(s) for +: 'dict' and 'float'

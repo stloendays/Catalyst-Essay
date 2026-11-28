@@ -1,0 +1,203 @@
+{
+ "rxn": "nh3dec",
+ "builds": {
+  "D:/agent_runs/nh3dec_a22_r2": {
+   "reference_cost": 3314.631051720478,
+   "parts": {
+    "feed": 2642.503557707927,
+    "energy": 671.6807878470674,
+    "capital": 0.0,
+    "catalyst": 0.4467061654833398,
+    "other": 0.0
+   },
+   "largest": "feed",
+   "cheapest_common": "10_1016_j_fuel_2022_124384|reducedla0.1mg0.9nio3perovskite-derivedcatalyst|623",
+   "cheapest_catalyst": "Reduced La0.1Mg0.9NiO3 perovskite-derived catalyst",
+   "n_costed": 204,
+   "top_attribution": "activity",
+   "spearman_vs_hand": null,
+   "tea": {
+    "NH3 incl. fuel per t H2": {
+     "model": 5.938210242040285,
+     "target": 7.28,
+     "tol": 0.12,
+     "within": false,
+     "source": "Mehr 2026 p.4209 s3.3.2 (1000 t/d NH3 -> 137.4 t/d H2), p.4207 s3.2.2 (PSA purge covers the furnace at full load); tolerance = independent-design spread (Fluor 6.67, Ishimoto 8.11)"
+    },
+    "fired duty + primary electricity GJ per t H2": {
+     "model": 30.225635453118034,
+     "target": 45.6,
+     "tol": 0.35,
+     "within": true,
+     "source": "Mehr 2026: purge LHV <= 35.0 GJ/t (PSA recovery 81 %, Table 6 p.4204) + 1.12 kWh/kg H2 (abstract, p.4210) / 0.38"
+    },
+    "installed capital per annual t H2": {
+     "model": 0.0,
+     "target": 6145.9467387039795,
+     "tol": [
+      -0.3,
+      0.5
+     ],
+     "within": false,
+     "source": "Ishimoto 2020 accepted manuscript Table 8: 430 MEUR2015 for 120 t-NH3/h cracking + PSA, Fig. 6 H2 yield, 8000 h, scale exponent 0.67 (Table 6), 1.1095 USD/EUR",
+     "scaled_target": 6145.9467387039795,
+     "scale_curve": [
+      [
+       29600,
+       6370
+      ],
+      [
+       59200,
+       5070
+      ],
+      [
+       118300,
+       4030
+      ]
+     ]
+    }
+   },
+   "tea_within": 1,
+   "tea_n": 3,
+   "tea_far": [
+    "installed capital per annual t H2"
+   ],
+   "tea_pass": false,
+   "tea_verdict": "fail",
+   "group_targets": {
+    "atomic optimum: binding weaker than Ru, eV": {
+     "model": -0.15842290999999992,
+     "target": 0.33,
+     "tol": null,
+     "within": false,
+     "source": "Hansgen 2010 Nat. Chem. Table 1 / Fig. 1: optimum Q_N 134 vs Ru(0001) 141.6 kcal/mol at 850 K, NH3 feed (0.33 eV); conditions here = about 1 % conversion of pure NH3 at 1 bar",
+     "tol_abs": 0.2
+    }
+   },
+   "attribution_share": {
+    "selectivity": 0.0,
+    "activity": 0.812,
+    "temperature": 0.023,
+    "stability": 0.0,
+    "metal": 0.165
+   },
+   "energy_ledger": [
+    {
+     "unit": "Fresh ammonia pump",
+     "type": "pump",
+     "boundary_role": "feed_conditioning",
+     "shaft_power_GJ_per_t": 0.018657971016046142,
+     "electricity_GJ_per_t": 0.018657971016046142,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.04664492754011535,
+     "energy_method": ""
+    },
+    {
+     "unit": "Recycle mixer",
+     "type": "other",
+     "boundary_role": "recycle",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": ""
+    },
+    {
+     "unit": "Ammonia vaporizer",
+     "type": "heat_exchanger",
+     "boundary_role": "feed_conditioning",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 9.023329929762678,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": ""
+    },
+    {
+     "unit": "Feed-effluent exchanger",
+     "type": "heat_exchanger",
+     "boundary_role": "heat_integration",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 8.778432279000263,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": ""
+    },
+    {
+     "unit": "Electric trim heater",
+     "type": "other",
+     "boundary_role": "heat_integration",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 30.225635453118034,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 30.225635453118034,
+     "energy_method": ""
+    },
+    {
+     "unit": "Fixed-bed ammonia cracker",
+     "type": "reactor",
+     "boundary_role": "reaction",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": ""
+    },
+    {
+     "unit": "Ammonia condenser and knockout",
+     "type": "knockout",
+     "boundary_role": "separation",
+     "shaft_power_GJ_per_t": 0.09437512036042368,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 5.7856948787316425,
+     "cooling_medium": "cooling_water",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": ""
+    },
+    {
+     "unit": "Recycle splitter",
+     "type": "other",
+     "boundary_role": "recycle",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": ""
+    },
+    {
+     "unit": "Hydrogen PSA",
+     "type": "separation",
+     "boundary_role": "separation",
+     "shaft_power_GJ_per_t": 0.0,
+     "electricity_GJ_per_t": 0.0,
+     "cooling_duty_GJ_per_t": 0.0,
+     "cooling_medium": "",
+     "recovered_heat_GJ_per_t": 0.0,
+     "internal_fuel_GJ_per_t": 0.0,
+     "purchased_energy_GJ_per_t": 0.0,
+     "energy_method": "u
+
+--- stderr ---
+(rerun by takeover 2026-11-28: order r2,r3,r1b because r1b model.py setattr(unitops,"pump",...) contaminates later builds in one process)
