@@ -77,10 +77,11 @@ import a19
 import a19_tools
 import a20
 import a21
+import a25
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A24"       # stamp for new builds; earlier amendments are read from their workspaces
+FEEDBACK_AMENDMENT = a25.VERSION       # stamp for new builds; earlier amendments are read from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -790,10 +791,14 @@ class BuildMixin:
         if not a21_on(self):
             return self._check_model()
         mc = self.ws / "model_check.json"
-        prev = json.loads(mc.read_text(encoding="utf-8")) if mc.exists() else {}
+        fresh = a25.enabled(self)
+        prev = a25.json_file(mc) if fresh else json.loads(mc.read_text(encoding="utf-8")) if mc.exists() else {}
         fp_now = self._fingerprint()
         key = self._check_inputs_key(fp_now)
-        if prev.get("input_fingerprint") == fp_now and getattr(self, "_checked_key", None) == key:
+        stored_key = prev.get("check_inputs_key") if fresh else getattr(self, "_checked_key", None)
+        if prev.get("input_fingerprint") == fp_now and stored_key == key:
+            if fresh and prev.get("passed") and self._chain_due():
+                return json.dumps(dict(unchanged=True, passed=True, chained=self._chain()), default=str)
             return json.dumps(dict(unchanged=True, passed=prev.get("passed"), failures=prev.get("failures", {}),
                                    note="inputs unchanged since the last check_model (formatting ignored); stored result"),
                               default=str)
@@ -801,6 +806,14 @@ class BuildMixin:
         deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
         out = deadline(self._check_model, limit) if deadline and limit else self._check_model()   # own 900 s deadline
         res = json.loads(out)
+        if fresh:
+            actual = a25.json_file(mc)
+            current = self._fingerprint()
+            if (actual.get("input_fingerprint") != current or actual.get("passed") != res.get("passed")
+                    or res.get("error") != actual.get("error")):
+                actual = dict(res, input_fingerprint=current)
+            actual["check_inputs_key"] = self._check_inputs_key(current)
+            mc.write_text(json.dumps(actual, indent=1, default=str), encoding="utf-8")
         if res.get("passed"):
             try:                               # A21: generic published parameters -> engineering-database candidates
                 import engineering_db
@@ -813,11 +826,12 @@ class BuildMixin:
             out = json.dumps(dict(chained=chained, **slim_for_agent(res, limit=AGENT_OUTPUT_LIMIT - len(
                 json.dumps(chained, default=str)) - 40)), default=str)
         # set only once the whole call finished: a deadline inside the chain leaves the next call free to run again
-        self._checked_key = key
+        if not fresh:
+            self._checked_key = key
         return out
 
     def _chain_due(self):
-        return not getattr(self, "closeout", None) and (
+        return not getattr(self, "closeout", None) and not getattr(self, "_deterministic_closeout", False) and (
             self.stage in ("analysis", "feedback") or (self.ws / "analysis.json").exists())
 
     # workspace files the fixed tools write; every other root .py/.json/.csv may be read by the model or the checks
@@ -838,6 +852,16 @@ class BuildMixin:
         every other check stale; without it, check_model after estimate_constant or correct_record returned the stored
         failure although the input had been fixed."""
         h = hashlib.sha256(fp.encode())
+        if a25.enabled(self):
+            es = self.ws / "estimates.json"
+            if es.is_file():
+                h.update(a21.canonical_bytes(es.name, es.read_bytes()))
+            for p in sorted((self.ws / "extracted").glob("*.json")):
+                h.update(p.name.encode())
+                h.update(hashlib.sha256(a21.canonical_bytes(p.name, p.read_bytes())).digest())
+            h.update(json.dumps(getattr(self, "card", None), sort_keys=True, default=str).encode())
+            h.update(str(getattr(self, "flowsheet_sha256", None)).encode())
+            return h.hexdigest()
         root = [p for p in sorted(self.ws.glob("*")) if p.is_file() and p.suffix in (".py", ".json", ".jsonl", ".csv")
                 and p.name not in self.HARNESS_FILES]
         for p in root + sorted((self.ws / "extracted").glob("*.json")):
@@ -854,7 +878,12 @@ class BuildMixin:
             steps += [("check_atomic", self.b_check_atomic), ("run_three_optima", self.b_run_three_optima)]
         mod = sys.modules.get(type(self).__module__)
         deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
+        fresh = a25.enabled(self)
+        fp = self._fingerprint() if fresh else None
         for name, fn in steps:
+            if fresh and a25.checkpoint(self, name, fp):
+                log.append(f"{name}: reused")
+                continue
             try:
                 # each chained step keeps its own deadline (as when the agent called it); check_model's outer deadline
                 # in the runner covers the whole chain
@@ -863,9 +892,12 @@ class BuildMixin:
                     failed = a21._failed(json.loads(o), nested=False)
                 except ValueError:
                     failed = False
-                if o.startswith(("refused", "ERROR", "NOT ")) or failed:
+                if o.startswith(("refused", "REFUSED", "ERROR", "NOT ")) or failed:
                     # a failed step stops the chain and is returned in full: the next steps depend on it
                     log.append(f"{name}: FAILED: " + (o if len(o) <= 3000 else o[:3000] + " ..."))
+                    break
+                if fresh and not a25.checkpoint(self, name, fp):
+                    log.append(f"{name}: FAILED: expected current {a25.ARTIFACTS[name][0]}")
                     break
                 log.append(f"{name}: ok")
                 self.log({"chained": name})
@@ -874,8 +906,10 @@ class BuildMixin:
                        if type(e).__name__ == "ToolTimeout" else f"{type(e).__name__}: {str(e)[:300]}")
                 log.append(f"{name}: FAILED: {why}")
                 break
-        an = json.loads((self.ws / "analysis.json").read_text(encoding="utf-8")) if (self.ws / "analysis.json").exists() else {}
-        debt = json.loads((self.ws / "evidence_debt.json").read_text(encoding="utf-8")) if (self.ws / "evidence_debt.json").exists() else {}
+        an = (a25.checkpoint(self, "run_analysis", fp) if fresh else
+              a25.json_file(self.ws / "analysis.json"))
+        debt = (a25.checkpoint(self, "assess_assumptions", fp) if fresh else
+                a25.json_file(self.ws / "evidence_debt.json"))
         key = dict(reference_cost=(an.get("reference") or {}).get("cost"), cheapest=an.get("cheapest"),
                    n_usable=an.get("n_usable"), open_debt=[x["item"] for x in debt.get("items", []) if x.get("status") == "open"])
         failed = next((s.split(":", 1)[0] for s in log if ": FAILED: " in s), None)
@@ -1079,13 +1113,24 @@ class BuildMixin:
     def b_run_analysis(self):
         import copy
         import pandas as pd
+        fresh = a25.enabled(self)
+        fp = self._fingerprint() if fresh else None
+        if fresh:
+            if not a25.model_checkpoint(self, fp):
+                return "refused: pass check_model on current inputs first"
+            if a25.checkpoint(self, "run_analysis", fp):
+                return a25.reuse_reply("run_analysis")
         m = self._load_model()
         recs = self._records()
         ref = m.reference()
+        if fresh:
+            a25.engineering_costed(ref)
         c_ref = ref["cost_usd_per_t"]
         rows = []
         for r in recs:
             o = m.plant_cost(r)
+            if fresh:
+                a25.engineering_costed(o)
             rows.append(dict(r, cost=o["cost_usd_per_t"], **{"part_" + k: v for k, v in o["parts"].items()},
                              plant_T_K=o["operating"].get("T_K"), plant_P_bar=o["operating"].get("P_bar"),
                              per_pass=o["operating"].get("per_pass_conversion")))
@@ -1101,21 +1146,32 @@ class BuildMixin:
         props = {"selectivity": ("S",), "activity": ("X", "r", "y_key", "y_cofeed", "P_bar"), "temperature": ("T_K",),
                  "stability": ("t_cycle_h",), "metal": ("components",)}
         attr = {k: 0.0 for k in props}
-        c_base = m.plant_cost(base)["cost_usd_per_t"]
+        attr_costed = dict.fromkeys(props, 0)
+        baseline = m.plant_cost(base)
+        if fresh:
+            a25.engineering_costed(baseline)
+        c_base = baseline["cost_usd_per_t"]
         for r in recs:
             for k, keys in props.items():
                 x = copy.deepcopy(base)
                 for kk in keys:
                     x[kk] = r[kk]
                 try:
-                    attr[k] += abs(m.plant_cost(x)["cost_usd_per_t"] - c_base)
+                    out = m.plant_cost(x)
+                    if fresh:
+                        a25.engineering_costed(out)
+                    attr[k] += abs(out["cost_usd_per_t"] - c_base)
+                    attr_costed[k] += 1
                 except Exception:  # noqa: BLE001
                     pass
         tot = sum(attr.values()) or 1
         el = {}
         for name, mod in (("+1 pt selectivity", dict(S=min(1.0, base["S"] + 0.01))), ("activity x2", dict(r=base["r"] * 2))):
             try:
-                el[name] = m.plant_cost(dict(base, **mod))["cost_usd_per_t"] - c_base
+                out = m.plant_cost(dict(base, **mod))
+                if fresh:
+                    a25.engineering_costed(out)
+                el[name] = out["cost_usd_per_t"] - c_base
             except Exception:  # noqa: BLE001
                 pass
         best = df.loc[df.cost.idxmin()]
@@ -1146,6 +1202,9 @@ class BuildMixin:
                                                                  (ideal_p or {}).get("parts"), med_p, best_p, metrics=mt)
             except Exception as e:  # noqa: BLE001
                 s["a22_metrics_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+        if fresh:
+            s["input_fingerprint"] = fp
+            s["attribution_records_costed"] = {k: {"costed": n, "attempted": len(recs)} for k, n in attr_costed.items()}
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
         return json.dumps(s, default=str)
 
@@ -1177,6 +1236,8 @@ class BuildMixin:
         return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
 
     def _fingerprint(self):
+        if a25.enabled(self):
+            return a25.fingerprint(self.ws, self.HARNESS_FILES)
         h = hashlib.sha256()
         canon = a21_on(self)                   # A21: formatting-only changes keep the checks current
         for name in ("model.py", "basis.json", "sources.csv", "flowsheet.json", "atomic.py", "decisions.jsonl", "records.csv"):
@@ -1268,6 +1329,10 @@ class BuildMixin:
         checked = json.loads((self.ws / "model_check.json").read_text(encoding="utf-8"))
         if not checked.get("passed") or checked.get("input_fingerprint") != self._fingerprint():
             return "refused: pass check_model on current inputs first"
+        if a25.enabled(self) and not a25.model_checkpoint(self):
+            return "refused: rerun check_model after check input changes"
+        if a25.checkpoint(self, "assess_assumptions"):
+            return a25.reuse_reply("assess_assumptions")
         base, probes = self._sensitivity(self._load_model())
         p = self.ws / "evidence_debt.json"
         previous = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
@@ -1432,12 +1497,15 @@ class BuildMixin:
         for name in ("report.md", "analysis.json", "sensitivity.json"):
             if not (self.ws / name).exists():
                 errors.append("missing " + name)
+        if a25.enabled(self) and not a25.checkpoint(self, "run_analysis"):
+            errors.append("rerun run_analysis on current inputs with a complete costs.csv")
         sp = self.ws / "sensitivity.json"
         if sp.exists() and json.loads(sp.read_text(encoding="utf-8")).get("input_fingerprint") != self._fingerprint():
             errors.append("rerun run_sensitivity after input changes")
         check = json.loads((self.ws / "model_check.json").read_text(encoding="utf-8"))
         debt = json.loads((self.ws / "evidence_debt.json").read_text(encoding="utf-8"))
-        if not check.get("passed") or check.get("input_fingerprint") != self._fingerprint():
+        if ((a25.enabled(self) and not a25.model_checkpoint(self)) or not check.get("passed")
+                or check.get("input_fingerprint") != self._fingerprint()):
             errors.append("pass check_model on current inputs")
         if debt["input_fingerprint"] != self._fingerprint():
             errors.append("rerun assess_assumptions after input changes")
@@ -1475,6 +1543,10 @@ class BuildMixin:
         return errors
 
     def b_run_sensitivity(self):
+        if a25.enabled(self) and not a25.checkpoint(self, "run_analysis"):
+            return "refused: run_analysis on current inputs first"
+        if a25.checkpoint(self, "run_sensitivity"):
+            return a25.reuse_reply("run_sensitivity")
         if not (self.ws / "analysis.json").exists():
             return "refused: run_analysis first"
         res = run_sensitivity(self)
@@ -1492,6 +1564,10 @@ class BuildMixin:
         return json.dumps(check_atomic(self), default=str)
 
     def b_run_three_optima(self):
+        if a25.enabled(self) and not a25.checkpoint(self, "run_analysis"):
+            return "refused: run_analysis on current inputs first"
+        if a25.checkpoint(self, "run_three_optima") and a25.checkpoint(self, "check_atomic"):
+            return a25.reuse_reply("run_three_optima")
         try:
             from .atomic_layer import three_optima
         except ImportError:

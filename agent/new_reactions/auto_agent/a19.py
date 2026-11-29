@@ -21,6 +21,7 @@ from pathlib import Path
 
 import a18_state
 import a19_tools
+import a25
 
 A19 = "A19"
 CLOSEOUT_USD = 3.0
@@ -430,6 +431,20 @@ def _deterministic_tools(h):
     import sys
     mod = sys.modules.get(type(h).__module__)
     deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
+    if a25.enabled(h):
+        h._deterministic_closeout = True
+        try:
+            out = deadline(h.b_check_model, limit) if deadline and limit else h.b_check_model()
+            result = json.loads(out)
+        except Exception as exc:  # noqa: BLE001
+            return [f"check_model: FAILED: {type(exc).__name__}: {str(exc)[:200]}"]
+        finally:
+            h._deterministic_closeout = False
+        if not result.get("passed"):
+            problems = result.get("failures") or {}
+            issues = ", ".join(problems) if isinstance(problems, dict) else str(problems)
+            return ["check_model: FAILED" + (f" ({issues[:180]})" if issues else "")]
+        return ["check_model: " + ("reused" if result.get("unchanged") else "ok")] + h._chain()["steps"]
     for name, fn in steps:
         try:
             out = deadline(fn, limit) if deadline and limit else fn()
@@ -518,7 +533,14 @@ def final_close(h):
     log = []
     an = _json(h.ws / "analysis.json") or {}
     sens = _json(h.ws / "sensitivity.json") or {}
-    if sens.get("input_fingerprint") != h._fingerprint() or not an:
+    stale = sens.get("input_fingerprint") != h._fingerprint() or not an
+    if a25.enabled(h):
+        fp = h._fingerprint()
+        tools = ("run_analysis", "run_sensitivity", "assess_assumptions")
+        if getattr(h, "atomic", False):
+            tools += ("check_atomic", "run_three_optima")
+        stale = not a25.model_checkpoint(h, fp) or any(not a25.checkpoint(h, tool, fp) for tool in tools)
+    if stale:
         log = _deterministic_tools(h)
     render(h, closing=True)
     a18_state.update(h, "close-out end")

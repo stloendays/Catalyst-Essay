@@ -96,7 +96,14 @@ def install(h, build_key):
         shutil.copyfile(src, h.ws / CARD_FILE)
     shutil.copyfile(HERE / HELPER, h.ws / HELPER)
     card = _json(h.ws / CARD_FILE)
-    return PROMPT + (card_text(card) if card else "")
+    from a25 import enabled
+    prompt = PROMPT
+    if enabled(h):
+        prompt = prompt.replace("one line after every turn", "a line when the summary changes").replace(
+            LITERATURE_STOP,
+            "When the catalyst-dependent share is low, stop broad searches once the leading group is set. "
+            "Use targeted searches for specific open evidence or critique items.")
+    return prompt + (card_text(card) if card else "")
 
 
 def card_text(card):
@@ -342,6 +349,9 @@ def ideal_plant(m, ref=None, candidates=None):
         x.update(r=float(x.get("r") or 1.0) * IDEAL_R, S=1.0, t_cycle_h=None)
         try:
             out = m.plant_cost(x)
+            if getattr(m, "_a25_accounting", False):
+                from a25 import engineering_costed
+                engineering_costed(out)
             c = float(out["cost_usd_per_t"])
         except Exception:  # noqa: BLE001
             continue
@@ -739,6 +749,8 @@ by more than about 1 %, the leading group of catalysts, or a main conclusion. 'i
 condition, small deviations and wording go to notes. Do not ask for experiments or data that the literature does not
 contain."""
 
+LITERATURE_STOP = ("When the catalyst-dependent cost is below 1 % and the leading\n"
+                   "group is set, the literature tools are closed: more papers cannot change the result.")
 PROMPT = """
 
 A22 consistency: check_model also checks that values read from your modules use out['key'] (no .get fallback), that
@@ -761,8 +773,7 @@ extrapolation and its bounds are stated.
 Impact map (after check_model passes; impact_map.json, run_state.json, one line after every turn): cost-part shares,
 elasticity E = (C(1.1 p) - C(0.9 p)) / (0.2 C) of every parameter, the parameters that move the ranking. HIGH (|E| >= 0.1
 or moves the ranking): measured/published source, or type=design (optimised); LOW: a typical value with a one-line note
-is enough (no low/high). Take review issues in map order. When the catalyst-dependent cost is below 1 % and the leading
-group is set, the literature tools are closed: more papers cannot change the result.
+is enough (no low/high). Take review issues in map order. """ + LITERATURE_STOP + """
 Attention rule (value of information): V = |C(high) - C(low)| / C_ref of an item over its stated range, as
 run_sensitivity and assess_assumptions report it (focus.json lists the items in order). V >= 5 % or a changed ranking:
 worth evidence or model work; 1-5 %: one check; < 1 %: the harness keeps it as a stated uncertainty, do not spend turns

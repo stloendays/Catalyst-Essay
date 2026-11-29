@@ -18,6 +18,7 @@ or plant names. Motivated by the A22 blind round (nh3dec_a22_r1b/r2/r3; evaluati
   are evaluated; the accounting records its failures instead of raising where the plant output is still priceable.
 """
 import json
+from contextvars import ContextVar
 from pathlib import Path
 
 A23 = "A23"
@@ -54,19 +55,32 @@ def wrap_model(m, ws):
     import equipment_auto
     import model_isolation as mi
     import a24
+    import a25
     if getattr(m, "_a23_wrapped", False):
         return m
     card = _card(ws)
     hours = float(card.get("operating_hours_per_y") or 8000.0)
     cap = card.get("capacity_t_per_y")
-    furnace_duty = stamp(ws) >= FURNACE_DUTY_AMENDMENT
-    engineering = stamp(ws) >= a24.A24
+    version = stamp(ws)
+    furnace_duty = version >= FURNACE_DUTY_AMENDMENT
+    engineering = version >= a24.A24
+    fresh = version >= a25.VERSION
+    issued = ContextVar("harness_accounting", default=None)
     if engineering:
         flowsheet = json.loads((Path(ws) / "flowsheet.json").read_text(encoding="utf-8"))
         prices = json.loads((Path(ws) / "prices.json").read_text(encoding="utf-8"))["prices"]
 
     def wrapped(fn, reference=False):
         def call(*a, **k):
+            results = issued.get() if fresh else None
+            token = issued.set([]) if fresh and results is None else None
+            try:
+                return account_call(results if token is None else issued.get(), *a, **k)
+            finally:
+                if token is not None:
+                    issued.reset(token)
+
+        def account_call(results, *a, **k):
             outer = mi.trace_active()
             if not outer:
                 mi.start_trace()
@@ -77,16 +91,25 @@ def wrap_model(m, ws):
                 if not outer:
                     mi.stop_trace()
             closure, suppressed = None, ()
+            if results is not None and isinstance(out, dict) and out.get("accounting"):
+                acc = out["accounting"]
+                if all(acc is not item for item in results):
+                    out = dict(out)
+                    out.pop("accounting")
             if engineering and isinstance(out, dict) and not out.get("accounting"):
                 rec = out.get("record", {}) if reference else (a[0] if a else k.get("rec", {}))
                 closure, suppressed = a24.diagnose(out, m.REACTION, rec, m.PARAMS, prices, flowsheet)
             evaluated_capacity = getattr(m, "_comparison_capacity_t_per_y", None) or cap
-            return equipment_auto.account(out, ws, hours, evaluated_capacity, calls, furnace_duty=furnace_duty,
-                                          engineering=closure, suppressed=suppressed)
+            result = equipment_auto.account(out, ws, hours, evaluated_capacity, calls, furnace_duty=furnace_duty,
+                                            engineering=closure, suppressed=suppressed)
+            if results is not None and isinstance(result, dict):
+                results.append(result.get("accounting"))
+            return result
         call.__name__ = getattr(fn, "__name__", "plant_cost")
         call.__wrapped__ = fn
         return call
     m.plant_cost, m.reference = wrapped(m.plant_cost), wrapped(m.reference, reference=True)
+    m._a25_accounting = fresh
     m._a23_wrapped = True
     m._capex_fixed = True
     return m

@@ -6,6 +6,7 @@ import re
 import uuid
 from collections import Counter
 from pathlib import Path
+import a25
 
 PROMPT = """\nV3.4 lean tools: use workspace_digest to re-orient (basis, units, checks, ledgers, debt,
 critique and stage notes). read_file skips unchanged already-visible slices; force=true rereads.
@@ -28,7 +29,11 @@ def read_file(h, path, start, n, force=False):
     p = h.path(path)
     raw = p.read_bytes()
     sha = hashlib.sha256(raw).hexdigest()
-    key = (str(p.resolve()), max(0, start), min(n, 400))
+    fresh = a25.enabled(h)
+    if fresh and (start < 0 or n < 1):
+        raise ValueError("read_file needs start >= 0 and n >= 1")
+    size = min(n, 120 if fresh and not force else 400)
+    key = (str(p.resolve()), max(0, start), size)
     cache = h.__dict__.setdefault('_read_cache', {})
     previous = cache.get(key)
     history = getattr(h, '_history', None)
@@ -40,7 +45,10 @@ def read_file(h, path, start, n, force=False):
         return f"unchanged since turn {previous['turn']} (sha {sha[:16]}); content is in your history or use digest"
     cache[key] = dict(sha=sha, turn=getattr(h, '_turn', 0), call_id=getattr(h, '_call_id', None))
     lines = raw.decode('utf-8', errors='replace').splitlines()
-    return f'[{len(lines)} lines]\n' + '\n'.join(lines[max(0, start):max(0, start) + min(n, 400)])
+    header = f'[{len(lines)} lines]'
+    if fresh and start + size < len(lines):
+        header = f'[{len(lines)} lines, next_start={start + size}]'
+    return header + '\n' + '\n'.join(lines[max(0, start):max(0, start) + size])
 
 HINTS = {
     'cooling_utility': 'use unitops.cooling_utility',

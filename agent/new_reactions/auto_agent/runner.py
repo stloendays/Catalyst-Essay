@@ -119,6 +119,7 @@ from build_mode import (AGENT_ROOT, BUILD_TOOLS, METHOD_BUILD, METHOD_BUILD_V33,
 import feedback  # noqa: E402
 import a18_state  # noqa: E402
 import a19  # noqa: E402
+import a25  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 NUS_FETCH_TIMEOUT_S = 900
 
@@ -194,7 +195,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
 
     def path(self, p):
         q = (self.ws / p).resolve()
-        if not str(q).startswith(str(self.ws.resolve())):
+        if not q.is_relative_to(self.ws.resolve()):
             raise ValueError("path outside the workspace")
         return q
 
@@ -596,6 +597,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 import a23
                 if a23.a23_on(self):               # A23: harness equipment list and accounting
                     instructions += a23.install(self)
+            if a25.enabled(self):
+                instructions += ("\nA25: after a chained failure, use its next_action. check_model resumes unfinished steps "
+                                 "and reuses current results. Follow next_start for another read_file page. Oversized "
+                                 "replies include a path to the complete output.\n")
         elif self.lean:
             self.setup_lean(self.lean)
             instructions = METHOD_LEAN.format(reaction=self.cfg["name"], key=self.cfg["stoich"]["key"], product=self.cfg["stoich"]["product"],
@@ -617,10 +622,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         self.log({"start": self.reaction, "model": self.model})
         summary = None
         budget_stop = budget_warned = a18_stop = False
+        fresh = self.build and a25.enabled(self)
+        last_impact = ""
+        masked_items = set()
         for turn in range(self.max_turns):
             self._turn = turn + 1
             if self.build and getattr(self, "closeout_brief", None):     # A19: close-out context
                 items = [items[0], {"role": "user", "content": self.closeout_brief}]
+                masked_items.clear()
                 self.log({"turn": turn, "context_reset": "close-out"})
                 self.closeout_brief = None
                 self.reset_pending = None
@@ -631,12 +640,16 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     self.log({"turn": turn, "a19_write_only": notice})
             if self.build and getattr(self, "reset_pending", None):
                 items = [items[0], {"role": "user", "content": stage_handoff(self, self.reset_pending)}]
+                masked_items.clear()
                 self.log({"turn": turn, "context_reset": self.reset_pending})
                 self.reset_pending = None
             if self.build:
-                compact_history(items, keep_last=KEEP_FULL_TURNS)
+                compact_history(items, keep_last=KEEP_FULL_TURNS, batch=10 if fresh else MASK_BATCH,
+                                compacted=masked_items if fresh else None)
             if turn == self.max_turns - 8:
-                items.append({"role": "user", "content": "Eight tool turns left: write report.md now and finish."})
+                items.append({"role": "user", "content": ("Eight tool turns left: complete current checks, call fill_report "
+                                                         "for any empty fields, and finish." if fresh else
+                                                         "Eight tool turns left: write report.md now and finish.")})
             if self.max_usd:
                 spent = self.usd_now()
                 if spent >= self.max_usd:
@@ -645,8 +658,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     break
                 if spent >= BUDGET_WARN * self.max_usd and not budget_warned:
                     budget_warned = True
-                    items.append({"role": "user", "content": f"Budget: {spent:.0f} of {self.max_usd:.0f} USD used. Write report.md "
-                                                             "now and finish; the run stops at the budget."})
+                    action = "Fill the required report fields and finish" if fresh else "Write report.md now and finish"
+                    items.append({"role": "user", "content": f"Budget: {spent:.0f} of {self.max_usd:.0f} USD used. "
+                                                             f"{action}; the run stops at the budget."})
             request_tools = tools
             if self.build and lean_chem.enabled(self):
                 warning = lean_chem.turn_warning(self)
@@ -708,9 +722,15 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 continue
             for c in calls:
                 self._call_id = c.call_id
-                args = json.loads(c.arguments or "{}")
+                invalid_args = False
+                try:
+                    args = json.loads(c.arguments or "{}")
+                    if not isinstance(args, dict):
+                        raise ValueError("expected an object")
+                except (ValueError, TypeError):
+                    args, invalid_args = {}, True
                 import a21
-                if self.build and c.call_id not in refused and a21.a21_on(self):
+                if self.build and not invalid_args and c.call_id not in refused and a21.a21_on(self):
                     a21.auto_stage(self, c.name)          # A21: literature stage follows the tool, no set_stage turn
                 t, w0 = time.time(), llm_route.waited_s()
                 allowed = (lean_chem.stage_allowed(self.stage, hybrid=registry.enabled(self))
@@ -730,14 +750,16 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     out_s = (f"REFUSED (not executed): the arguments of {c.name} name a source that is withheld from "
                              "this build for the evaluation. It may not be searched, opened, downloaded or cited, and its "
                              "numbers may not be used from memory. Continue with other sources.")
+                elif invalid_args:
+                    out_s = f"ERROR {c.name}: send arguments as a JSON object matching the tool schema."
                 elif allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")
-                elif (self.build and c.name in __import__("a22_impact").LIT_TOOLS and __import__("a22").a22_on(self)
+                elif (self.build and not fresh and c.name in __import__("a22_impact").LIT_TOOLS and __import__("a22").a22_on(self)
                       and __import__("a22_impact").literature_saturated(self.ws)):
                     out_s = __import__("a22_impact").literature_saturated(self.ws)     # A22: literature depth by impact
-                elif c.name == "finish" and self.build and finish_errors(self):
-                    out_s = "NOT FINISHED: " + json.dumps(finish_errors(self))
+                elif c.name == "finish" and self.build and (blockers := finish_errors(self)):
+                    out_s = "NOT FINISHED: " + json.dumps(blockers)
                 elif c.name == "finish" and self.full and not self.lean and not self.build and critic_rounds < 2:
                     critic_rounds += 1
                     res = sg.critique(self, critic_rounds)
@@ -760,7 +782,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                         prefix = ("b_" if self.build and hasattr(self, "b_" + c.name) else
                                   "l_" if self.lean and hasattr(self, "l_" + c.name) else
                                   "f_" if self.full and hasattr(self, "f_" + c.name) else "t_")
-                        sealed = seal_snapshot(self.ws) if (self.build and c.name in AGENT_WRITERS) else None
+                        sealed = seal_snapshot(self.ws, extra=("costs.csv",) if fresh else ()) if (
+                            self.build and c.name in AGENT_WRITERS) else None
                         try:
                             out_s = run_with_deadline(lambda: getattr(self, prefix + c.name)(**args),
                                                       TOOL_TIMEOUT_S * chain_x if (self.build and c.name in TIMED_TOOLS) else None)
@@ -783,15 +806,21 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 dt = time.time() - t - (llm_route.waited_s() - w0)       # A16: without quota waits
                 self.tool_time[c.name] = self.tool_time.get(c.name, 0) + dt
                 if len(out_s) > MAX_OUT:
-                    out_s = out_s[:MAX_OUT] + f"\n...[truncated {len(out_s) - MAX_OUT} chars]"
+                    out_s = (a25.bounded_output(self.ws, c.name, turn, out_s, MAX_OUT) if fresh else
+                             out_s[:MAX_OUT] + f"\n...[truncated {len(out_s) - MAX_OUT} chars]")
                 items.append({"type": "function_call_output", "call_id": c.call_id, "output": out_s})
                 short = {k: (v if len(str(v)) < 200 else str(v)[:200] + "...") for k, v in args.items()}
                 self.log({"turn": turn, "tool": c.name, "args": short, "seconds": round(dt, 1), "output": out_s[:800]})
                 if self.build and a18_on(self):
                     a18_state.after_tool(self, c.name)   # A18: run_state.json and feedback iterations
+                if fresh and c.name == "finish" and summary is not None:
+                    break
             if self.build and calls and __import__("a22").a22_on(self):     # A22: the impact map after every turn
                 line = __import__("a22_impact").summary(self.ws)
-                if line and items and items[-1].get("type") == "function_call_output":
+                if fresh and line and line != last_impact:
+                    items.append({"role": "user", "content": line})
+                    last_impact = line
+                elif not fresh and line and items and items[-1].get("type") == "function_call_output":
                     items[-1]["output"] = items[-1]["output"] + "\n" + line
             brief = getattr(self, "pending_brief", None)
             if brief:                              # A16/A17: common problems + library card, outside the tool-output cut
@@ -830,7 +859,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             self.finish_build()
         if not getattr(self, "stop_reason", None):
             self.stop_reason = ("agent called finish" if summary is not None else "budget limit" if budget_stop else "turn limit")
-        self.write_ledger("finished" if (summary is not None or a18_stop) else "budget limit" if budget_stop else "turn limit")
+        status = "finished" if (summary is not None or a18_stop) else "budget limit" if budget_stop else "turn limit"
+        if fresh and a18_stop and (a19.finish_blockers(self) or a19.empty_fields(self.ws)):
+            status = "close-out incomplete"
+        self.write_ledger(status)
         if self.lean and getattr(self, "analysis", None):
             self.write_report(decision=summary or "")
         self.log({"end": summary})
@@ -905,8 +937,9 @@ SEALED_OUTPUTS = ("registry.py", "interfaces.py", "workflow.py", "interface_chec
 AGENT_WRITERS = {"write_file", "run_python", "replace_function"}   # A17: replace_function writes files too
 
 
-def seal_snapshot(ws):
-    names = set(SEALED_OUTPUTS) | {str(p.relative_to(ws)) for pattern in ('workflow/*.json', 'modules/*.validation.json') for p in ws.glob(pattern)}
+def seal_snapshot(ws, extra=()):
+    names = set(SEALED_OUTPUTS).union(extra)
+    names.update(str(p.relative_to(ws)) for pattern in ('workflow/*.json', 'modules/*.validation.json') for p in ws.glob(pattern))
     return {n: ((ws / n).read_bytes() if (ws / n).exists() else None) for n in names}
 
 
@@ -1005,12 +1038,13 @@ KEEP_FULL_TURNS = 10
 MASK_BATCH = 20
 
 
-def compact_history(items, keep_last=KEEP_FULL_TURNS, batch=MASK_BATCH):
+def compact_history(items, keep_last=KEEP_FULL_TURNS, batch=MASK_BATCH, compacted=None):
     """Generic context compaction for long build runs (history is resent every turn with store=False): tool outputs and long
     tool arguments (file contents, code) older than the last `keep_last` tool calls are cut to a short head, in batches of
     `batch` calls. The agent's own messages and the call names stay; the full text stays in the workspace files and
     trace.jsonl, and the agent can re-read any file."""
     outs = [i for i, it in enumerate(items) if isinstance(it, dict) and it.get("type") == "function_call_output"]
+    compacted = _COMPACTED if compacted is None else compacted
     n_mask = ((len(outs) - keep_last) // batch) * batch if len(outs) > keep_last else 0
     if not n_mask:
         return
@@ -1018,7 +1052,7 @@ def compact_history(items, keep_last=KEEP_FULL_TURNS, batch=MASK_BATCH):
     old = [i for i in range(limit + 1) if isinstance(items[i], dict) and items[i].get("type") in ("function_call_output", "function_call")]
     for i in old:
         it = items[i]
-        if id(it) in _COMPACTED:
+        if id(it) in compacted:
             continue
         if it["type"] == "function_call_output" and len(it.get("output", "")) > 400:
             it["output"] = it["output"][:300] + " ...[older output masked; re-run the tool or read the file]"
@@ -1031,7 +1065,7 @@ def compact_history(items, keep_last=KEEP_FULL_TURNS, batch=MASK_BATCH):
                 it["arguments"] = json.dumps(a, ensure_ascii=False)
             except (ValueError, AttributeError):
                 pass
-        _COMPACTED.add(id(it))   # tracked outside the item: unknown keys would be rejected by the API
+        compacted.add(id(it))   # tracked outside the item: unknown keys would be rejected by the API
 
 
 if __name__ == "__main__":

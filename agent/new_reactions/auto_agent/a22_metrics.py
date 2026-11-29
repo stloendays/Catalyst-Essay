@@ -54,7 +54,11 @@ def _swap(base, rec, groups):
 
 def _cost(m, rec):
     try:
-        v = float(m.plant_cost(rec)["cost_usd_per_t"])
+        out = m.plant_cost(rec)
+        if getattr(m, "_a25_accounting", False):
+            from a25 import engineering_costed
+            engineering_costed(out)
+        v = float(out["cost_usd_per_t"])
         return v if math.isfinite(v) else None
     except Exception:  # noqa: BLE001
         return None
