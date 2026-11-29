@@ -52,7 +52,11 @@ def _cost(m):
 def _cost_err(m):
     """(cost or None, error text) for the A23 bounded steps."""
     try:
-        c = float(m.reference()["cost_usd_per_t"])
+        ref = m.reference()
+        failures = ref.get("accounting", {}).get("engineering", {}).get("failures", [])
+        if failures:
+            return None, failures[0]
+        c = float(ref["cost_usd_per_t"])
         return (c, "") if math.isfinite(c) else (None, "non-finite cost")
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {str(e)[:120]}"

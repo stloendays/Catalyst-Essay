@@ -400,17 +400,30 @@ def diagnose(hand, ref, basis, flow, sources, model, loader, errors, agreements)
 
 
 def evaluate(rxn, runs, output_dir=None):
+    from audit_holdout import require_eligible
     f, variants = hand_tables(rxn)
     records, loader = load_records(rxn,f)
     hand = hand_reference(rxn)
-    builds = {}
+    builds, build_errors = {}, {}
+    dest = Path(output_dir) if output_dir else HERE / 'evaluation'
     for run in map(Path,runs):
-        model=load_model(run)
-        ref=model.reference()
+        try:
+            require_eligible(run, rxn, dest)
+            model = load_model(run)
+            ref = model.reference()
+            failures = ref.get("accounting", {}).get("engineering", {}).get("failures", [])
+            if failures:
+                raise ValueError("reference engineering checks: " + "; ".join(failures[:3]))
+        except Exception as exc:
+            build_errors[str(run)] = f"{type(exc).__name__}: {exc}"
+            continue
         errors=[]; costs={}; outputs={}
         for rid,rec in records.items():
             try:
                 out=model.plant_cost(dict(rec))
+                failures = out.get("accounting", {}).get("engineering", {}).get("failures", [])
+                if failures:
+                    raise ValueError("; ".join(failures[:3]))
                 cost=float(out['cost_usd_per_t'])
                 if not math.isfinite(cost) or cost<=0:
                     raise ValueError('cost not finite and positive')
@@ -486,7 +499,7 @@ def evaluate(rxn, runs, output_dir=None):
     refs=[b['reference']['cost_usd_per_t'] for b in builds.values()]
     spread=max(refs)/min(refs)-1 if refs else None
     def agreement(vals):
-        if any(v is None or v=='not available' for v in vals):
+        if not vals or any(v is None or v=='not available' for v in vals):
             return 'not available'
         n=max(vals.count(v) for v in vals)
         return 'robust (all agree)' if n==len(vals) else 'majority' if n>len(vals)/2 else 'model-dependent'
@@ -498,9 +511,12 @@ def evaluate(rxn, runs, output_dir=None):
                  pairwise_spearman=pairs,pairwise_ge08=all(v is not None and v>=.8 for v in pairs.values()) if pairs else None,
                  quantitative_consistency=(spread<=.2 and all(v is not None and v>=.8 for v in pairs.values())) if pairs else None,
                  common_successful_records=len(shared),conclusions=conclusions),
-             primary_build_median_reference=sorted(builds,key=lambda r:builds[r]['reference']['cost_usd_per_t'])[len(builds)//2],
+             primary_build_median_reference=(
+                 sorted(builds, key=lambda r: builds[r]['reference']['cost_usd_per_t'])[len(builds)//2] if builds else None),
              rules=dict(lab='STY catalyst-level' if rxn=='meoh' else 'paper_rate record-level',gap='strictly >5% among changed groups',
                         incomplete_groups='excluded from primary AI summary and hand agreement; partial verdicts separate'))
+    if build_errors:
+        out['build_errors'] = build_errors
     source_paths=([ME/'pooled_candidates.csv',ME/'robustness/conversion_s6/s6_conversion_points.csv',
                    REPO/'analysis/meoh_catalyst_level_2026_10_19/run_catalyst_level.py',REPO/'data/meoh/meoh_d01_model.py',
                    REPO/'data/meoh/meoh_general_model.py'] if rxn=='meoh' else
@@ -508,7 +524,7 @@ def evaluate(rxn, runs, output_dir=None):
                    HARNESS/'configs/nh3_final_1_2.yaml',HARNESS/'outputs/nh3_final_1_2_20261013/results.json'])
     out['source_sha256']={str(p.relative_to(REPO)):hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
     out=clean(out)
-    dest=Path(output_dir) if output_dir else HERE/'evaluation';dest.mkdir(exist_ok=True,parents=True)
+    dest.mkdir(exist_ok=True,parents=True)
     (dest/f'{rxn}_blind.json').write_text(json.dumps(out,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
     lines=[f'# {rxn.upper()} blind evaluation', '', f'Loader: {loader["converted"]}/{loader["total"]}; rejected {loader["rejected"]}.', '',
            '| Hand convention | Changed/groups | >5% | Paper bootstrap 95% CI |','|---|---:|---:|---|']
@@ -517,6 +533,10 @@ def evaluate(rxn, runs, output_dir=None):
     lines+=['', 'Unit conversion and ranking rules: see blind_eval.py module docstring.',
             'The raised-conversion hand comparison retains its own frozen scenario. AI inputs are the same measured records.',
             'NH3 hand costs are reduced catalyst-dependent costs; feed cost is outside that boundary.','']
+    if build_errors:
+        lines += ['## Runs without scores', '']
+        lines += [f'- {Path(run).name}: {error}' for run, error in build_errors.items()]
+        lines.append('')
     for run,b in out['builds'].items():
         lines += [f'## {Path(run).name}', '', f'Costed {b["n_costed"]}/{loader["converted"]}; scored records {b["n_scored_records"]}.',
                   f'AI ranking: {json.dumps(b["ranking"],ensure_ascii=False)}', '',

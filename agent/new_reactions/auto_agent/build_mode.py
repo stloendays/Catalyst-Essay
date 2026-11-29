@@ -80,7 +80,7 @@ import a21
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = "A23.1"     # amendment stamped on new builds; A16 feedback, A17 token tools, A18 state file, A19 review/close-out/report template, A20 fixed review, A21 deterministic first, A22 run-to-run consistency, A23 harness equipment list and accounting are on from these values
+FEEDBACK_AMENDMENT = "A24"       # stamp for new builds; earlier amendments are read from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -950,6 +950,9 @@ class BuildMixin:
                 if i <= 40:
                     fails["physics"].extend((failure if lean_chem.enabled(self) else f"{tag}: {failure}") for failure in check_physics(
                         m, out, flowsheet, **({"basis": self._basis(), "ledger": self.build_version >= "V3.3.1", "design": design_opt.enabled(self)} if self._is_v3() else {})))
+                engineering = (out.get("accounting") or {}).get("engineering")
+                if engineering and engineering["failures"]:
+                    fails.setdefault("engineering", []).extend(f"{tag}: {f}" for f in engineering["failures"])
                 if not (math.isfinite(c) and c > 0):
                     fails["finite_positive"].append(tag)
                 if abs(sum(out["parts"].values()) - c) > 0.005 * abs(c):
@@ -1659,10 +1662,15 @@ def run_sensitivity(h, max_records=80):
 
     def evaluate():
         ref = m.reference()
+        failures = ref.get("accounting", {}).get("engineering", {}).get("failures", [])
+        if failures:
+            raise ValueError("; ".join(failures[:3]))
         costs = []
         for r in recs:
             try:
-                costs.append(float(m.plant_cost(r)["cost_usd_per_t"]))
+                out = m.plant_cost(r)
+                failures = out.get("accounting", {}).get("engineering", {}).get("failures", [])
+                costs.append(math.nan if failures else float(out["cost_usd_per_t"]))
             except Exception:  # noqa: BLE001
                 costs.append(math.nan)
         return float(ref["cost_usd_per_t"]), float(ref["balances"]["energy_GJ_per_t"]), costs

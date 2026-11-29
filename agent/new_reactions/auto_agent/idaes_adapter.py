@@ -167,12 +167,16 @@ def reference_case(model_module_or_reference_out, flowsheet=None, basis=None):
     units=[]; skipped=[]; originals={}
     inferred=infer_inlets(ref,flowsheet,basis) if flowsheet else {}
     physics=ref.get('physics',{})
+    engineering=(ref.get('accounting') or {}).get('engineering') is not None
     reactor_count=sum(u.get('type')=='reactor' for u in physics.get('units',[]))
     for u in physics.get('units',[]):
         if u.get('type')=='reactor' and reactor_count==1:
             u=dict(physics.get('reactor',{}),**u)
             if hasattr(obj,'REACTION') and 'nu_list' not in u:
                 u['nu_list']=[obj.REACTION['nu']]+list(obj.REACTION.get('side_reactions') or [])
+            if engineering and u.get('reaction_paths'):
+                u['nu_list'] = [p['nu'] for p in u['reaction_paths']]
+                u['extents_kmol_per_t'] = [p['extent_kmol_per_t'] for p in u['reaction_paths']]
         name=u.get('name','?')
         inf=inferred.get(name,{})
         if inf:
@@ -186,6 +190,8 @@ def reference_case(model_module_or_reference_out, flowsheet=None, basis=None):
             spec=dict(u.get('idaes_case') or {})
             types=dict(compressor='Compressor',heat_exchanger='Heater',knockout='Flash',
                        reactor='EquilibriumReactor',mixer='Mixer',separator='Separator')
+            if engineering and u.get('reaction_paths'):
+                types['reactor'] = 'StoichiometricReactor'
             kind=spec.get('type',types.get(u.get('type')))
             if kind not in SUPPORTED: raise ValueError('no IDAES counterpart')
             spec.update(name=name,type=kind)
@@ -208,6 +214,9 @@ def reference_case(model_module_or_reference_out, flowsheet=None, basis=None):
             if kind in ('Heater','Flash','EquilibriumReactor','GibbsReactor','StoichiometricReactor') and 'T_out_K' not in spec:
                 if 'T_K' in u: spec['T_out_K']=u['T_K']
                 else: raise ValueError('missing T_out_K')
+            if engineering and u.get('reaction_paths') and 'idaes_case' not in u:
+                # The A24 reactor ledger gives isothermal chemical heat. Feed preheat belongs to the unit ledger.
+                spec['T_in_K'] = spec['T_out_K'] = u['T_K']
             if kind=='EquilibriumReactor' and 'nu_list' not in spec: raise ValueError('missing explicit reaction stoichiometry')
             units.append(spec); originals[name]=u
         except (KeyError,TypeError,ValueError) as exc: skipped.append(dict(name=name,reason=str(exc)))
@@ -219,7 +228,9 @@ def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
     write are derived from the flowsheet streams (infer_inlets); a unit IDAES cannot solve is reported in 'failed' and
     the other units are solved without it (units are independent snapshots), instead of failing the whole check."""
     case,originals,skipped=reference_case(model_module_or_reference_out,flowsheet,basis)
-    if not case['units']: return dict(ok=False,error='No units have complete IDAES states',skipped=skipped,comparisons=[])
+    coverage = {u["name"]: dict(status="NOT_COVERED", reason=u["reason"]) for u in skipped}
+    if not case['units']:
+        return dict(ok=False, error='No units have complete IDAES states', skipped=skipped, comparisons=[], unit_coverage=coverage)
     failed=[]
     result={}
     for _ in range(len(case['units'])):
@@ -230,12 +241,33 @@ def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
         bad=next((u['name'] for u in case['units'] if tail.startswith(u['name']+':')), None)
         if bad is None: return dict(result,skipped=skipped,failed=failed,comparisons=[])
         failed.append(dict(name=bad,reason=err[-300:]))
+        coverage[bad] = dict(status="FAILED", reason=err[-300:])
         case=dict(case,units=[u for u in case['units'] if u['name']!=bad])
-        if not case['units']: return dict(ok=False,error='every mapped unit failed in IDAES',skipped=skipped,failed=failed,comparisons=[])
+        if not case['units']:
+            return dict(ok=False, error='every mapped unit failed in IDAES', skipped=skipped, failed=failed,
+                        comparisons=[], unit_coverage=coverage)
     if not result.get('ok'): return dict(result,skipped=skipped,failed=failed,comparisons=[])
     rows=[]
+    specs = {u["name"]: u for u in case["units"]}
     for solved in result['units']:
-        u=originals[solved['name']]
+        name = solved["name"]
+        u, spec = originals[name], specs[name]
+        inlet = u.get("inlet_kmol_per_t")
+        if inlet is None and u.get("feed"):
+            stream = u["feed"]
+            inlet = {s: y * stream["kmol_per_t"] for s, y in stream["mol_frac"].items()}
+        feed = spec["feed"]
+        if inlet is not None and any(abs(inlet.get(s, 0) - feed.get(s, 0)) > max(1e-6, .01 * abs(inlet.get(s, 0)))
+                                     for s in inlet.keys() | feed.keys()):
+            coverage[name] = dict(status="INCOMPARABLE", reason="IDAES and the model use different inlet molar flows")
+            continue
+        if u.get("reaction_paths") and (spec["type"] != "StoichiometricReactor"
+                                        or spec.get("nu_list") != u["nu_list"]
+                                        or spec.get("extents_kmol_per_t") != u["extents_kmol_per_t"]
+                                        or abs(spec["T_in_K"] - u["T_K"]) > .5 or abs(spec["T_out_K"] - u["T_K"]) > .5):
+            coverage[name] = dict(status="INCOMPARABLE", reason="simulation uses different reaction extents or heat basis")
+            continue
+        first_row = len(rows)
         for field in ('power_GJ_per_t','heat_duty_GJ_per_t'):
             if field not in u or field not in solved: continue
             a,b=u[field],solved[field]; difference=abs(a-b)/max(abs(b),1e-10)
@@ -259,6 +291,11 @@ def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
                 b=solved[key][s]; difference=abs(a-b)/max(abs(b),1e-8)
                 rows.append(dict(unit=u['name'],field=phase+'.'+s,harness=a,idaes=b,relative_difference=difference,
                                  status='WARNING' if difference>.05 else 'PASS'))
+        checked = rows[first_row:]
+        coverage[name] = dict(status=("WARNING" if any(r["status"] == "WARNING" for r in checked)
+                                     else "PASS" if checked else "NOT_COVERED"),
+                              fields=[r["field"] for r in checked], model=spec["type"])
     return dict(ok=True,comparisons=rows,skipped=skipped,failed=failed,solver_status=result['solver_status'],
+                unit_coverage=coverage,
                 inferred_inlets={u['name']:u['inferred_from'] for u in case['units'] if 'inferred_from' in u},
-                status='WARNING' if skipped or failed or any(r['status']=='WARNING' for r in rows) or not rows else 'PASS')
+                status='WARNING' if not coverage or any(u['status'] != 'PASS' for u in coverage.values()) else 'PASS')

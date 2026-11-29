@@ -6,9 +6,8 @@ Usage: python replicate_compare.py OUT_DIR RUN_DIR RUN_DIR [RUN_DIR ...]
 The core metric is the METHOD SPREAD: every model is put on one common setting and recomputed; what is left of the
 difference comes from how each run modelled the plant, not from the settings it chose.
 
-1 Settings aligned by name (a22.canonical_map): reactor temperature, reactor pressure, per-pass conversion, product
-  recovery, plus the capacity and the product delivery pressure. Common value = median of the runs' own values; a
-  setting that cannot be mapped in every run is left at each run's own value and listed.
+1 Align settings by name and probe the requested median condition. If needed, reduce total key-reactant
+  conversion at that condition. Publish an all-run metric only when every model realizes the same settings.
 2 Reference plant of each model at its own setting and at the common setting; the change is split into one setting at a
   time (each setting moved alone from the run's value to the common value) and the interaction remainder; cost parts at
   the common setting show where the methods differ.
@@ -28,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from statistics import median
 
 HERE = Path(__file__).resolve().parent
 EXTRA = ("basis.capacity_t_per_y", "basis.product_P_bar")
@@ -62,27 +62,65 @@ def setting_map(m):
     return out
 
 
-# ------------------------------------------------------------------ worker (one model)
+def actual_settings(ref, reaction):
+    operating = ref.get("operating") or {}
+    physical = ref.get("physics") or {}
+    reactor = physical.get("reactor") or {}
+    product = reaction["product"]
+    recovery = operating.get("product_recovery")
+    balances = ref.get("balances") or {}
+    raw = ((ref.get("accounting") or {}).get("agent") or {}).get("balances") or {}
+    if recovery is None:
+        # The product basis is one metric tonne delivered. Compute recovery from gross reactor production.
+        from physics_gate import formula_mw
+        inlet, outlet = reactor.get("inlet_kmol_per_t") or {}, reactor.get("outlet_kmol_per_t") or {}
+        gross = (outlet.get(product, 0) - inlet.get(product, 0)) * formula_mw(product) / 1000
+        if gross >= 1 - 1e-6:
+            recovery = 1 / gross
+    conversion = reactor.get("per_pass_conversion", operating.get("per_pass_conversion"))
+    inlet, outlet = reactor.get("inlet_kmol_per_t") or {}, reactor.get("outlet_kmol_per_t") or {}
+    key = reaction["key"]
+    if inlet.get(key) and outlet:
+        conversion = 1 - outlet.get(key, 0) / inlet[key]
+    return {
+        "design.reactor_T_K": reactor.get("T_K", operating.get("T_K")),
+        "design.reactor_P_bar": reactor.get("P_bar", operating.get("P_bar")),
+        "design.per_pass_conversion": conversion,
+        "design.product_recovery": recovery,
+        "basis.capacity_t_per_y": raw.get("capacity_t_per_y", balances.get("capacity_t_per_y")),
+        "basis.product_P_bar": ((physical.get("boundary") or {}).get("product") or {}).get(product, {}).get("P_bar"),
+    }
+
+
+def mismatch(requested, actual):
+    errors = []
+    for key, value in requested.items():
+        observed = actual.get(key)
+        fraction = key in ("design.per_pass_conversion", "design.product_recovery")
+        if observed is None:
+            errors.append(f"{key}: requested {value:g}, actual unavailable")
+        elif not math.isclose(observed, value, abs_tol=5e-5 if fraction else 1e-6, rel_tol=1e-5):
+            errors.append(f"{key}: requested {value:g}, actual {observed:g}")
+    return errors
+
+
 def worker(model_ws, settings_json, record_dirs):
     sys.path.insert(0, str(HERE))
     sys.path.insert(0, str(HERE / "tests_v3"))
-    import importlib.util
+    with tempfile.TemporaryDirectory(prefix="repl_") as tmp:
+        result = _worker(Path(tmp) / Path(model_ws).name, model_ws, json.loads(settings_json), record_dirs)
+    print("@@JSON@@" + json.dumps(result, default=str))
+
+
+def _worker(ws, model_ws, request, record_dirs):
+    import a23
     import a22
     import a22_replay
-    import registry, interfaces, unitops_equipment  # noqa: E401,F401  harness modules before the workspace
-    settings = json.loads(settings_json)
-    tmp = Path(tempfile.mkdtemp(prefix="repl_"))
-    ws = tmp / Path(model_ws).name
     shutil.copytree(model_ws, ws, ignore=shutil.ignore_patterns("pdf", "ocr", "extracted", "tool_outputs", "trace.jsonl",
                                                                  "__pycache__"))
     if not (ws / "kinetics_fit.py").exists():
         shutil.copyfile(HERE / "kinetics_fit.py", ws / "kinetics_fit.py")
-    sys.path.insert(0, str(ws))
-    spec = importlib.util.spec_from_file_location("model", ws / "model.py")
-    m = importlib.util.module_from_spec(spec)
-    sys.modules["model"] = m
-    spec.loader.exec_module(m)
-    a22.wrap_model(m, ws)   # A22: fixed capital program
+    m = a23.load_build(ws)
     smap = setting_map(m)
     own = {c: m.PARAMS[ks[0]] for c, ks in smap.items()}
     base = dict(m.PARAMS)
@@ -93,13 +131,18 @@ def worker(model_ws, settings_json, record_dirs):
         for c, v in vals.items():
             for k in smap.get(c, []):
                 m.PARAMS[k] = v
+        m._comparison_capacity_t_per_y = vals.get("basis.capacity_t_per_y")
 
-    def plant():
+    def plant(*, ideal=True):
         ref = m.reference()
+        engineering = (ref.get("accounting") or {}).get("engineering") or {}
+        if engineering.get("failures"):
+            raise ValueError("; ".join(engineering["failures"][:3]))
         return dict(cost=ref["cost_usd_per_t"], parts=ref["parts"], operating=ref.get("operating"),
+                    actual=actual_settings(ref, m.REACTION),
                     key_feed_t_per_t=(ref.get("balances") or {}).get("key_feed_t_per_t"),
                     energy_GJ_per_t=(ref.get("balances") or {}).get("energy_GJ_per_t"),
-                    capex_usd=(ref.get("balances") or {}).get("capex_usd"), ideal=a22.ideal_cost(m, ref))
+                    capex_usd=(ref.get("balances") or {}).get("capex_usd"), ideal=a22.ideal_cost(m, ref) if ideal else None)
 
     def records(dirs):
         out = {}
@@ -107,7 +150,9 @@ def worker(model_ws, settings_json, record_dirs):
             rows = []
             for r in a22_replay.records(Path(rd)):
                 try:
-                    c = m.plant_cost(r)["cost_usd_per_t"]
+                    costed = m.plant_cost(r)
+                    engineering = (costed.get("accounting") or {}).get("engineering") or {}
+                    c = None if engineering.get("failures") else costed["cost_usd_per_t"]
                 except Exception:  # noqa: BLE001
                     c = None
                 rows.append(dict(paper=r["paper"], catalyst=r["catalyst"], saturated=a22.saturated(m, r), cost=c))
@@ -115,9 +160,21 @@ def worker(model_ws, settings_json, record_dirs):
         return out
 
     res = dict(settings_map=smap, own_settings=own, product=m.REACTION.get("product"))
+    if "probes" in request:
+        probes = []
+        for setting in request["probes"]:
+            try:
+                apply(setting)
+                actual = plant(ideal=False)["actual"]
+                probes.append(dict(actual=actual, failures=mismatch(setting, actual)))
+            except Exception as e:  # noqa: BLE001
+                probes.append(dict(failures=[f"{type(e).__name__}: {str(e)[:300]}"]))
+        return dict(probes=probes)
+    settings = request.get("common", {})
     try:
         res["own"] = plant()
-        res["own_costs"] = records(record_dirs)
+        if not settings:
+            res["own_costs"] = records(record_dirs)
     except Exception as e:  # noqa: BLE001
         res["error"] = f"own setting: {type(e).__name__}: {e}"
     if settings and "error" not in res:
@@ -132,19 +189,25 @@ def worker(model_ws, settings_json, record_dirs):
                 res["single"][c] = f"{type(e).__name__}: {str(e)[:150]}"
         try:
             apply(common)
-            res["common"] = plant()
-            res["common_costs"] = records(record_dirs)
+            result = plant()
+            errors = mismatch(settings, result["actual"])
+            if errors:
+                res["common_error"] = "; ".join(errors)
+            else:
+                res["common"] = result
+                res["common_costs"] = records(record_dirs)
         except Exception as e:  # noqa: BLE001
             res["common_error"] = f"{type(e).__name__}: {str(e)[:300]}"
-        apply({})
-    shutil.rmtree(tmp, ignore_errors=True)
-    print("@@JSON@@" + json.dumps(res, default=str))
+    return res
 
 
 def _run_worker(model_ws, settings, record_dirs):
-    p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(model_ws), json.dumps(settings),
-                        *map(str, record_dirs)], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       timeout=5400)
+    try:
+        p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker", str(model_ws), json.dumps(settings),
+                            *map(str, record_dirs)], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=180 if "probes" in settings else 5400)
+    except subprocess.TimeoutExpired as exc:
+        return dict(error=f"comparison subprocess timed out after {exc.timeout:g} s")
     line = next((x for x in p.stdout.splitlines() if x.startswith("@@JSON@@")), None)
     if not line:
         return dict(error=(p.stderr or p.stdout)[-800:])
@@ -175,12 +238,10 @@ def leading(dep, tol):
 
 
 def spearman(a, b):
-    n = len(a)
-    if n < 3:
+    if len(a) < 3 or len(set(a)) < 2 or len(set(b)) < 2:
         return None
-    ra = {v: i for i, v in enumerate(sorted(range(n), key=lambda i: a[i]))}
-    rb = {v: i for i, v in enumerate(sorted(range(n), key=lambda i: b[i]))}
-    return 1 - 6 * sum((ra[i] - rb[i]) ** 2 for i in range(n)) / (n * (n * n - 1))
+    from scipy.stats import spearmanr
+    return round(float(spearmanr(a, b).statistic), 3)
 
 
 def agreement(deps, tol):
@@ -198,8 +259,7 @@ def agreement(deps, tol):
                 ty = set(sorted(common, key=lambda c: deps[y][c])[:k])
                 topk[f"top{k}_overlap"] = round(len(tx & ty) / k, 2) if len(common) >= k else None
             pairs[f"{x} vs {y}"] = dict(common_catalysts=len(common), **topk,
-                                        spearman=round(spearman([deps[x][k] for k in common], [deps[y][k] for k in common]), 3)
-                                        if len(common) >= 3 else None,
+                                        spearman=spearman([deps[x][k] for k in common], [deps[y][k] for k in common]),
                                         leading_jaccard=round(len(lead[x] & lead[y]) / len(u), 3) if u else None,
                                         leading_sizes=[len(lead[x]), len(lead[y])])
     return dict(leading={n: dict(size=len(v), of=len(deps[n]), members=sorted(v)[:15]) for n, v in lead.items()}, pairs=pairs)
@@ -217,8 +277,7 @@ def energy_by_role(ws):
 
 
 def _spread(vals):
-    vals = [v for v in vals if isinstance(v, (int, float))]
-    if len(vals) < 2:
+    if len(vals) < 2 or any(not isinstance(v, (int, float)) or not math.isfinite(v) for v in vals):
         return None
     mean = sum(vals) / len(vals)
     return dict(min=round(min(vals), 2), max=round(max(vals), 2), range=round(max(vals) - min(vals), 2),
@@ -226,6 +285,29 @@ def _spread(vals):
 
 
 # ------------------------------------------------------------------ compare
+def probe_settings(runs, first, nominal):
+    """Filter a bounded set using each model's actual outputs, including silent conversion caps."""
+    key = "design.per_pass_conversion"
+    x = nominal[key]
+    own = [d["own"]["actual"][key] for d in first.values() if d["own"]["actual"].get(key) is not None]
+    candidates = [dict(nominal, **{key: v}) for v in sorted(
+        {x, *(x * f for f in (.95, .9, .8, .7, .6, .5, .4, .25, .1)), *[v for v in own if 0 < v < x]},
+        reverse=True)]
+    probes = {r.name: _run_worker(r, {"probes": candidates}, ()) for r in runs}
+    trials = []
+    for i, settings in enumerate(candidates):
+        results = {}
+        for name, doc in probes.items():
+            if "error" in doc:
+                results[name] = {"failures": [doc["error"]]}
+            else:
+                results[name] = doc["probes"][i]
+        trials.append(dict(requested=settings, runs=results))
+        if all(not result["failures"] for result in results.values()):
+            return settings, trials
+    return {}, trials
+
+
 def compare(out_dir, runs):
     sys.path.insert(0, str(HERE))
     import a22
@@ -233,46 +315,66 @@ def compare(out_dir, runs):
     names = [r.name for r in runs]
     first = {r.name: _run_worker(r, {}, runs) for r in runs}
     ok = [n for n in names if "error" not in first[n]]
-    # common setting: median of the own values over the runs where the setting is mapped
-    keys = sorted({c for n in ok for c in first[n]["own_settings"]})
-    common, coverage = {}, {}
-    for c in keys:
-        vals = sorted(float(first[n]["own_settings"][c]) for n in ok if c in first[n]["own_settings"])
+    if len(set(names)) != len(names):
+        raise ValueError("run directories must have distinct names")
+    keys = {*a22.CANON, "basis.capacity_t_per_y"}
+    if any("basis.product_P_bar" in first[n]["own_settings"] for n in ok):
+        keys.add("basis.product_P_bar")
+    nominal, coverage = {}, {}
+    exclusions = {n: [first[n]["error"]] for n in names if n not in ok}
+    for c in sorted(keys):
         coverage[c] = [n for n in ok if c in first[n]["own_settings"]]
-        if vals:
-            common[c] = vals[len(vals) // 2] if len(vals) % 2 else 0.5 * (vals[len(vals) // 2 - 1] + vals[len(vals) // 2])
-    second = {r.name: _run_worker(r, common, runs) for r in runs if r.name in ok}
-    doc = dict(runs=names, common_setting=common, mapped_in=coverage, tie_dep_rel=a22.TIE_DEP_REL, per_run={},
+        for n in ok:
+            if n not in coverage[c]:
+                exclusions.setdefault(n, []).append(c + ": model parameter unmapped")
+        if len(coverage[c]) == len(names):
+            nominal[c] = median(float(first[n]["own_settings"][c]) for n in names)
+    common, trials = probe_settings(runs, first, nominal) if not exclusions and len(names) > 1 else ({}, [])
+    second = {r.name: _run_worker(r, {"common": common}, runs) for r in runs} if common else {}
+    doc = dict(runs=names, requested_median=nominal, common_setting=common, mapped_in=coverage,
+               common_probes=trials, comparison_exclusions=exclusions, tie_dep_rel=a22.TIE_DEP_REL, per_run={},
                errors={n: first[n]["error"] for n in names if "error" in first[n]})
     for n in ok:
-        w = second[n]
-        own, com = w.get("own") or {}, w.get("common") or {}
+        w = second.get(n, {})
+        own, com = first[n]["own"], w.get("common") or {}
         single = {c: (v - own["cost"]) if isinstance(v, (int, float)) else v for c, v in (w.get("single") or {}).items()}
         num = [v for v in single.values() if isinstance(v, (int, float))]
+        if w.get("error") or w.get("common_error"):
+            exclusions.setdefault(n, []).append(w.get("common_error") or w["error"])
+        elif not common and trials:
+            failures = [msg for trial_result in trials for msg in trial_result["runs"][n]["failures"]]
+            if failures:
+                exclusions[n] = list(dict.fromkeys(failures))
         doc["per_run"][n] = dict(
-            settings_map=w["settings_map"], own_settings=w["own_settings"], own=own, common=com,
+            settings_map=first[n]["settings_map"], own_settings=first[n]["own_settings"], own=own, common=com,
             common_error=w.get("common_error"), delta_by_setting=single,
-            interaction=(com["cost"] - own["cost"] - sum(num)) if com and own else None,
+            interaction=(com["cost"] - own["cost"] - sum(num)) if com and len(num) == len(common) else None,
             energy_by_role=energy_by_role(Path([r for r in runs if r.name == n][0])))
+    n_common = sum(bool(d["common"]) for d in doc["per_run"].values())
+    complete = n_common == len(names) and n_common > 1
+    doc["comparison_coverage"] = dict(requested=len(names), own=len(ok), common=n_common, complete=complete)
     doc["reference_spread"] = dict(own=_spread([doc["per_run"][n]["own"].get("cost") for n in ok]),
-                                   common_setting=_spread([(doc["per_run"][n]["common"] or {}).get("cost") for n in ok]))
+                                   common_setting=_spread([d["common"].get("cost") for d in doc["per_run"].values()])
+                                   if complete else None)
     parts = sorted({p for n in ok for p in ((doc["per_run"][n]["common"] or {}).get("parts") or {})})
     doc["parts_spread_at_common"] = {p: _spread([((doc["per_run"][n]["common"] or {}).get("parts") or {}).get(p) for n in ok])
-                                     for p in parts}
-    doc["ideal_spread_at_common"] = _spread([(doc["per_run"][n]["common"] or {}).get("ideal") for n in ok])
+                                     for p in parts} if complete else {}
+    doc["ideal_spread_at_common"] = _spread([d["common"].get("ideal") for d in doc["per_run"].values()]) if complete else None
     # ranking on the catalyst-dependent cost
     pooled = lambda w, key: [x for rd in runs for x in (w.get(key) or {}).get(str(rd), [])]   # noqa: E731
-    same = {n: best_by_catalyst(pooled(second[n], "common_costs"), (second[n].get("common") or {}).get("ideal")) for n in ok
-            if second[n].get("common_costs")}
-    own_rec = {n: best_by_catalyst((second[n].get("own_costs") or {}).get(str([r for r in runs if r.name == n][0]), []),
-                                   (second[n].get("own") or {}).get("ideal")) for n in ok}
+    same = {n: best_by_catalyst(pooled(second[n], "common_costs"), second[n]["common"]["ideal"]) for n in names} if complete else {}
+    if same:
+        shared = set.intersection(*(set(v) for v in same.values()))
+        same = {n: {k: v for k, v in costs.items() if k in shared} for n, costs in same.items()}
+    own_rec = {r.name: best_by_catalyst(first[r.name]["own_costs"].get(str(r), []), first[r.name]["own"]["ideal"])
+               for r in runs if r.name in ok}
     doc["ranking_common_setting_same_records"] = agreement(same, a22.TIE_DEP_REL)
     doc["ranking_own_setting_own_records"] = agreement(own_rec, a22.TIE_DEP_REL)
     doc["cross_own_setting"] = {}
     for i in ok:
         doc["cross_own_setting"][i] = {}
         for rd in runs:
-            cs = sorted(x["cost"] for x in (second[i].get("own_costs") or {}).get(str(rd), [])
+            cs = sorted(x["cost"] for x in (first[i].get("own_costs") or {}).get(str(rd), [])
                         if x["cost"] is not None and not x["saturated"])
             doc["cross_own_setting"][i][rd.name] = round(cs[len(cs) // 2], 2) if cs else None
     import a22_select
@@ -297,9 +399,34 @@ def markdown(doc):
     R = doc["per_run"]
     L = ["# Run-to-run consistency (A22 replicate_compare.py)", ""]
     so, sc = doc["reference_spread"]["own"] or {}, doc["reference_spread"]["common_setting"] or {}
-    L += [f"**Method spread (core metric): {_f(sc.get('range'))} USD/t = {_f(sc.get('range_pct_of_mean'))} % of the mean "
-          f"reference cost with all models on one setting** (own settings: {_f(so.get('range'))} USD/t, "
-          f"{_f(so.get('range_pct_of_mean'))} %).", ""]
+    coverage = doc["comparison_coverage"]
+    total = coverage["requested"]
+    if coverage["complete"]:
+        L += [f"**Conditional method spread across {total}/{total} models: {_f(sc.get('range'))} USD/t "
+              f"({_f(sc.get('range_pct_of_mean'))}% of the mean).**"]
+    else:
+        L += [f"**Common-setting spread unavailable ({coverage['common']}/{total} models verified at one setting).**"]
+    L += [f"Own settings ({coverage['own']}/{total} models): {_f(so.get('range'))} USD/t, "
+          f"{_f(so.get('range_pct_of_mean'))}%.",
+          "The harmonized settings are operating and scale inputs. Models retain their own process, catalyst and costing assumptions.", ""]
+    if doc["comparison_exclusions"]:
+        L += ["## Comparison coverage", ""]
+        for name, reasons in doc["comparison_exclusions"].items():
+            L += [f"- {name}: {reason}" for reason in dict.fromkeys(reasons)]
+        L.append("")
+    trials = doc["common_probes"]
+    if len(trials) > 1:
+        L += ["## Common conversion search", "",
+              "Trials varied total conversion of the key reactant at the requested median of the other settings.", ""]
+        for trial in trials:
+            x = trial["requested"]["design.per_pass_conversion"]
+            count = sum(not r["failures"] for r in trial["runs"].values())
+            L.append(f"- Requested {x:.5g}: {count}/{total} models matched")
+            if trial is trials[0]:
+                for name, result in trial["runs"].items():
+                    if result["failures"]:
+                        L.append(f"  - {name}: {'; '.join(result['failures'])}")
+        L.append("")
     L += ["## Automatic split of the difference", ""]
     moves = []
     for n in names:
@@ -317,36 +444,38 @@ def markdown(doc):
             lo = min(vals, key=lambda k: vals[k] if isinstance(vals[k], (int, float)) else 1e300)
             L.append(f"- {p}: {rng:.1f} USD/t ({hi} {_f(vals[hi])}, {lo} {_f(vals[lo])})")
     L.append("")
-    L += ["## Common setting (median of the runs' own values)", "", "| setting | common | " + " | ".join(names) + " |",
-          "|---|---|" + "---|" * len(names)]
-    for c, v in doc["common_setting"].items():
-        L.append(f"| {c} | {_f(v, 4)} | " + " | ".join(
-            (f"{_f(R[n]['own_settings'].get(c), 4)} ({', '.join(R[n]['settings_map'].get(c, []))})" if c in R[n]["own_settings"]
-             else "not mapped") for n in names) + " |")
-    L += ["", "## Reference cost: own setting → common setting, split by setting", "",
-          "| run | own | " + " | ".join(doc["common_setting"]) + " | interaction | common |",
-          "|---|---|" + "---|" * (len(doc["common_setting"]) + 2)]
-    for n in names:
-        d = R[n]
-        L.append(f"| {n} | {_f(d['own'].get('cost'))} | " + " | ".join(
-            _f(d["delta_by_setting"].get(c)) if c in d["delta_by_setting"] else "—" for c in doc["common_setting"])
-            + f" | {_f(d['interaction'])} | {_f((d['common'] or {}).get('cost'))} |")
-    parts = list(doc["parts_spread_at_common"])
-    L += ["", "## Cost parts at the common setting (where the methods differ)", "",
-          "| run | " + " | ".join(parts) + " | ideal-catalyst plant | key feed t/t | energy GJ/t |",
-          "|---|" + "---|" * (len(parts) + 3)]
-    for n in names:
-        c = R[n]["common"] or {}
-        L.append(f"| {n} | " + " | ".join(_f((c.get("parts") or {}).get(p)) for p in parts)
-                 + f" | {_f(c.get('ideal'))} | {_f(c.get('key_feed_t_per_t'), 4)} | {_f(c.get('energy_GJ_per_t'), 3)} |")
-    L.append("| range | " + " | ".join(_f((doc["parts_spread_at_common"][p] or {}).get("range")) for p in parts)
-             + f" | {_f((doc['ideal_spread_at_common'] or {}).get('range'))} | | |")
+    L += ["## Requested and actual common setting", "", "| setting | median request | tested request | "
+          + " | ".join(names) + " |", "|---|---|---|" + "---|" * len(names)]
+    for c in doc["mapped_in"]:
+        L.append(f"| {c} | {_f(doc['requested_median'].get(c), 5)} | {_f(doc['common_setting'].get(c), 5)} | "
+                 + " | ".join(_f(((R[n]["common"] or {}).get("actual") or {}).get(c), 5) for n in names) + " |")
+    if coverage["complete"]:
+        L += ["", "## Reference cost from own to common settings", "",
+              "| run | own | " + " | ".join(doc["common_setting"]) + " | interaction | common |",
+              "|---|---|" + "---|" * (len(doc["common_setting"]) + 2)]
+        for n in names:
+            d = R[n]
+            L.append(f"| {n} | {_f(d['own'].get('cost'))} | " + " | ".join(
+                _f(d["delta_by_setting"].get(c)) for c in doc["common_setting"])
+                + f" | {_f(d['interaction'])} | {_f(d['common'].get('cost'))} |")
+        parts = list(doc["parts_spread_at_common"])
+        L += ["", "## Cost parts at the common setting", "",
+              "| run | " + " | ".join(parts) + " | ideal-catalyst plant | key feed t/t | energy GJ/t |",
+              "|---|" + "---|" * (len(parts) + 3)]
+        for n in names:
+            c = R[n]["common"]
+            L.append(f"| {n} | " + " | ".join(_f((c.get("parts") or {}).get(p)) for p in parts)
+                     + f" | {_f(c.get('ideal'))} | {_f(c.get('key_feed_t_per_t'), 4)} | {_f(c.get('energy_GJ_per_t'), 3)} |")
+        L.append("| range | " + " | ".join(_f((doc["parts_spread_at_common"][p] or {}).get("range")) for p in parts)
+                 + f" | {_f((doc['ideal_spread_at_common'] or {}).get('range'))} | | |")
     L += ["", "Purchased energy by boundary role at the own setting (GJ/t):"]
     for n in names:
         L.append(f"- {n}: {json.dumps(R[n]['energy_by_role'])}")
     for title, key in (("Catalyst ranking at the common setting, same (pooled) records", "ranking_common_setting_same_records"),
                        ("Catalyst ranking at the own setting, own records", "ranking_own_setting_own_records")):
         a = doc[key]
+        if not a["leading"]:
+            continue
         L += ["", f"## {title} (catalyst-dependent cost, leading group within {100 * doc['tie_dep_rel']:.0f} %)", ""]
         L += [f"- {n}: leading group {v['size']} of {v['of']}" for n, v in a["leading"].items()]
         L += ["", "| pair | common catalysts | Spearman | top-5 overlap | top-10 overlap | leading Jaccard | leading sizes |",

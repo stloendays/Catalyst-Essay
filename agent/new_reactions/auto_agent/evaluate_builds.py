@@ -317,22 +317,35 @@ physical reverse branch with nonnegative intermediate ratios instead.
 
 
 def main(rx, runs, holdout_path=None, output_dir=None):
+    from audit_holdout import require_eligible
     hold = json.loads((Path(holdout_path) if holdout_path else HERE / "holdout" / f"{rx}.json").read_text(encoding="utf-8"))
-    recs = common_records(rx, runs)
+    dest = Path(output_dir) if output_dir else HERE / "evaluation"
+    builds, eligible = {}, []
+    for run in runs:
+        try:
+            require_eligible(run, rx, dest, holdout_path)
+            eligible.append(run)
+        except (OSError, ValueError) as exc:
+            builds[str(run)] = dict(error=str(exc), costs={})
+    recs = common_records(rx, eligible) if eligible else []
     try:
         cfg = fw.load(rx, "ours")
         hand = {x["key"]: fw.cost(cfg, dict(x["rec"], xeq_lab=fw.lab_xeq(cfg, x["rec"]))) for x in recs if "rec" in x}
     except (FileNotFoundError, KeyError):
         hand = {}
-    builds = {}
-    for run in runs:
+    for run in eligible:
         try:   # A23: one build that raises is recorded with its error; the others are evaluated
             m = load_model(run)
             ref = m.reference()
+            failures = ref.get("accounting", {}).get("engineering", {}).get("failures", [])
+            if failures:
+                raise ValueError("reference engineering checks: " + "; ".join(failures[:3]))
             costs = {}
             for x in recs:
                 try:
-                    costs[x["key"]] = m.plant_cost({k: v for k, v in x.items() if k not in ("key", "rec")})["cost_usd_per_t"]
+                    result = m.plant_cost({k: v for k, v in x.items() if k not in ("key", "rec")})
+                    failures = result.get("accounting", {}).get("engineering", {}).get("failures", [])
+                    costs[x["key"]] = math.nan if failures else result["cost_usd_per_t"]
                 except Exception:  # noqa: BLE001
                     costs[x["key"]] = math.nan
             an_path = Path(run) / "analysis.json"
@@ -382,6 +395,8 @@ def main(rx, runs, holdout_path=None, output_dir=None):
     refs = [builds[k]["reference_cost"] for k in keys]
 
     def verdict(vals):
+        if not vals:
+            return None
         c = {v: vals.count(v) for v in vals}
         top = max(c.values())
         return "robust (all agree)" if top == len(vals) else ("majority" if top > len(vals) / 2 else "model-dependent")
@@ -392,13 +407,12 @@ def main(rx, runs, holdout_path=None, output_dir=None):
         "reference cost spread max/min-1": round(max(refs) / min(refs) - 1, 3) if refs else None,
         "pairwise Spearman (common records)": {k: round(v, 3) for k, v in pair.items()},
     }
-    median_build = sorted(keys, key=lambda k: builds[k]["reference_cost"])[len(keys) // 2]
+    median_build = sorted(keys, key=lambda k: builds[k]["reference_cost"])[len(keys) // 2] if keys else None
     out = dict(rxn=rx, builds={k: {kk: vv for kk, vv in v.items() if kk != "costs"} for k, v in builds.items()},
                agreement=concl, primary_build_median_reference=median_build, holdout_pass_rule=hold["pass_rule"])
     out["common_record_count"] = len(recs)
     if errors:
         out["build_errors"] = errors
-    dest = Path(output_dir) if output_dir else HERE / "evaluation"
     dest.mkdir(exist_ok=True, parents=True)
     (dest / f"{rx}_builds.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
     print(json.dumps(out, indent=1, default=str)[:6000])

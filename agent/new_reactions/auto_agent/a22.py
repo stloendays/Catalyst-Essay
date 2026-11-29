@@ -463,6 +463,9 @@ def envelope_failures(rows, m, ref, recs):
     try:
         T, P = (ref.get("operating") or {}).get("T_K"), (ref.get("operating") or {}).get("P_bar")
         X = (ref.get("operating") or {}).get("per_pass_conversion")
+        reaction_ledger = ((ref.get("accounting") or {}).get("engineering") or {}).get("reaction")
+        if reaction_ledger:
+            X = reaction_ledger["primary_conversion"]
         if T and P and X:
             xe = min(x_eq(m, dict(T_K=T - APPROACH_K, P_bar=P, y_key=1.0)), x_eq(m, dict(T_K=T + APPROACH_K, P_bar=P, y_key=1.0)))
             if X > xe + 1e-9:

@@ -54,6 +54,17 @@ def optimum(a, grid, cond):
 
 def check_atomic(h):
     failures = []
+    engineering = getattr(h, "amendment", "") >= "A24"
+    fingerprint = h._fingerprint() if engineering else None
+    path = h.ws / "atomic_check.json"
+    if engineering and path.exists():
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+            if previous.get("passed") and previous.get("input_fingerprint") == fingerprint and previous.get("plant_grid"):
+                return previous
+        except (OSError, ValueError):
+            pass
+    grid_record = {}
     try:
         a, m = load_atomic(h.ws), h._load_model()
         grid = descriptor_grid(a)
@@ -69,11 +80,23 @@ def check_atomic(h):
         for metal, entry in a.DESCRIPTORS.items():
             if not entry.get("source") or not entry.get("location") or not math.isfinite(float(entry["value"])):
                 failures.append("descriptor provenance: " + metal)
-        peak, _ = optimum(a, grid, cond)
+        peak, values = optimum(a, grid, cond)
+        if engineering:
+            source = a.ATOMIC.get("rate_source") or {}
+            if source.get("method") not in ("mkm_steady_state", "analytical_approximation") or not source.get("basis"):
+                failures.append("ATOMIC.rate_source needs method (mkm_steady_state or analytical_approximation) and basis")
+            grid_record["plant_grid"] = dict(peak=peak, logtof=values.tolist(), rate_source=source)
         if a.ATOMIC.get("lab_conditions"):
-            optimum(a, grid, a.ATOMIC["lab_conditions"])
+            lab_peak, _ = optimum(a, grid, a.ATOMIC["lab_conditions"])
+            if engineering:
+                grid_record["lab_peak"] = lab_peak
         if peak["grid_index"] in (0, len(grid)-1) and not a.ATOMIC.get("no_volcano_reason", "").strip():
             failures.append("volcano: endpoint optimum needs no_volcano_reason")
+        if engineering:
+            peak["location"] = "lower_bound" if peak["grid_index"] == 0 else (
+                "upper_bound" if peak["grid_index"] == len(grid) - 1 else "interior")
+            if peak["location"] != "interior":
+                peak["bound_reason"] = a.ATOMIC.get("no_volcano_reason")
         # Construct two compositions with dG/RT = +/- 2 by giving all products one common pressure (reactants as in
         # the condition). A22 round amendment A1 (2026-11-28): the earlier test moved the first product alone, which
         # from a product-free inlet gave e.g. N2 = 7e32 bar (nh3dec_a22_r1) where the MKM steady state is not reachable.
@@ -105,7 +128,10 @@ def check_atomic(h):
                 raise ValueError("descriptor record invalid rate")
             if not math.isclose(float(a.rate_from_descriptor(float(d), rec)), rec["r"], rel_tol=1e-6):
                 failures.append("atomic/plant activity mapping inconsistent")
-            failures += ["plant_link: " + x for x in check_physics(m, m.plant_cost(rec), flow, basis=h._basis() if h._is_v3() else None)]
+            out = m.plant_cost(rec)
+            failures += ["plant_link: " + x for x in check_physics(m, out, flow, basis=h._basis() if h._is_v3() else None)]
+            if engineering:
+                failures += ["plant_link: " + x for x in out.get("accounting", {}).get("engineering", {}).get("failures", [])]
     except Exception as exc:
         failures.append(f"atomic: {type(exc).__name__}: {exc}")
         loc = None
@@ -118,7 +144,7 @@ def check_atomic(h):
             pass
     else:
         loc = None
-    result = dict(passed=not failures, failures=failures, input_fingerprint=h._fingerprint())
+    result = dict(passed=not failures, failures=failures, input_fingerprint=fingerprint or h._fingerprint(), **grid_record)
     if loc:
         result["exception_location"] = loc
     try:
@@ -131,7 +157,7 @@ def check_atomic(h):
             result.update(h._review("check_atomic", grouped))
     except ImportError:
         pass
-    (h.ws / "atomic_check.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(result, indent=2), encoding="utf-8")
     return result
 
 
@@ -174,11 +200,21 @@ def three_optima(h):
     ref = m.reference()
     grid = descriptor_grid(a)
     cond = conditions(ref)
-    peak, vals = optimum(a, grid, cond)
+    validated_grid = checked.get("plant_grid") or {}
+    peak = validated_grid.get("peak")
+    if not peak or peak["conditions"] != cond or len(validated_grid["logtof"]) != len(grid):
+        peak, _ = optimum(a, grid, cond)
     recs = h._records()
     if not recs:
         raise ValueError("no usable records")
-    costs = [float(m.plant_cost(r)["cost_usd_per_t"]) for r in recs]
+    def priced(rec):
+        out = m.plant_cost(rec)
+        failures = out.get("accounting", {}).get("engineering", {}).get("failures", [])
+        if validated_grid and failures:
+            raise ValueError("atomic-to-plant engineering: " + "; ".join(failures[:3]))
+        return out
+
+    costs = [float(priced(r)["cost_usd_per_t"]) for r in recs]
     def label(i):
         r = recs[i]
         return dict(paper=r["paper"], idx=r["idx"], catalyst=r["catalyst"], r=r["r"], cost=costs[i])
@@ -186,12 +222,36 @@ def three_optima(h):
     for i, r in enumerate(recs):
         if r["paper"] not in per_paper or r["r"] > recs[per_paper[r["paper"]]]["r"]:
             per_paper[r["paper"]] = i
+    def record_for_metal(d, metal, price):
+        rec = a.record_from_descriptor(float(d), price)
+        if not validated_grid:
+            return rec
+        primary = main_metal(a, rec)
+        if primary is None:
+            raise ValueError("record_from_descriptor must include its priced descriptor metal in components")
+        return dict(rec, components=[[metal if el == primary else el, wt] for el, wt in rec["components"]])
+
+    refmetal = a.ATOMIC["reference_metal"]
+    ref_costs = None
     by_metal = {}
     for metal, entry in a.DESCRIPTORS.items():
         price = entry["metal_price_usd_per_kg"]
-        cc = [float(m.plant_cost(a.record_from_descriptor(float(d), price))["cost_usd_per_t"]) for d in grid]
-        j = int(np.argmin(cc))
-        by_metal[metal] = dict(D=float(grid[j]), cost=cc[j], metal_price_usd_per_kg=price)
+        curve, best = [], math.inf
+        accounted_price = price
+        for d in grid:
+            scenario = priced(record_for_metal(d, metal, price))
+            cost = float(scenario["cost_usd_per_t"])
+            if not math.isfinite(cost):
+                raise ValueError(f"{metal} nonfinite plant cost at descriptor {d:g}")
+            curve.append(cost)
+            if cost < best:
+                best, at = cost, float(d)
+                if validated_grid:
+                    breakdown = scenario["accounting"]["engineering"]["catalyst"]["metals"]
+                    accounted_price = next(x["usd_per_kg_element"] for x in breakdown if x["element"] == metal)
+        by_metal[metal] = dict(D=at, cost=best, metal_price_usd_per_kg=accounted_price)
+        if metal == refmetal and (validated_grid or a.ATOMIC.get("reference_metal_price_usd_per_kg", price) == price):
+            ref_costs = curve
     mapping, excluded = [], []
     rankings = []
     for i, r in enumerate(recs):
@@ -208,9 +268,9 @@ def three_optima(h):
         disagreements[f"{('atomic','lab','industrial')[i]}_vs_{('atomic','lab','industrial')[j]}"] = dict(
             disagreements=sum((x[i]-y[i])*(x[j]-y[j]) < 0 for x, y in pairs), denominator=len(pairs),
             total_pairs=len(rankings)*(len(rankings)-1)//2, ties_excluded=len(rankings)*(len(rankings)-1)//2-len(pairs))
-    refmetal = a.ATOMIC["reference_metal"]
     price = a.ATOMIC.get("reference_metal_price_usd_per_kg", a.DESCRIPTORS[refmetal]["metal_price_usd_per_kg"])
-    cc = np.array([m.plant_cost(a.record_from_descriptor(float(d), price))["cost_usd_per_t"] for d in grid])
+    cc = np.array(ref_costs if ref_costs is not None else
+                  [priced(record_for_metal(d, refmetal, price))["cost_usd_per_t"] for d in grid])
     backwards = {}
     for fraction in (.9, .95):
         target = ref["cost_usd_per_t"]*fraction
@@ -218,10 +278,10 @@ def three_optima(h):
         segments = np.split(indices, np.where(np.diff(indices) > 1)[0]+1) if len(indices) else []
         backwards[str(fraction)] = dict(target_cost=target, descriptor_windows=[[float(grid[s[0]]), float(grid[s[-1]])] for s in segments] if segments else "not reachable")
     eff = effective_descriptor(a, grid, ref["record"], refmetal)
-    counterfactuals = [a.record_from_descriptor(d, price) for d in (eff["D_eff"], peak["D"])]
+    counterfactuals = [record_for_metal(d, refmetal, price) for d in (eff["D_eff"], peak["D"])]
     for rec in counterfactuals:
         rec["r"] *= eff["residual_multiplier"]
-    before, after = [m.plant_cost(rec)["cost_usd_per_t"] for rec in counterfactuals]
+    before, after = [priced(rec)["cost_usd_per_t"] for rec in counterfactuals]
     result = dict(input_fingerprint=h._fingerprint(), descriptor_range=[float(grid[0]), float(grid[-1])], grid_points=len(grid),
                   atomic_optimum=peak, laboratory_optimum=label(max(range(len(recs)), key=lambda i: recs[i]["r"])),
                   laboratory_best_per_paper={p: label(i) for p, i in per_paper.items()},
@@ -232,7 +292,9 @@ def three_optima(h):
                       cost_after=after, cost_change=after-before, residual_multiplier=eff["residual_multiplier"],
                       basis="descriptor-only counterfactual at reference metal price, retaining reference residual multiplier"))
     if a.ATOMIC.get("lab_conditions"):
-        result["atomic_optimum_lab"] = optimum(a, grid, a.ATOMIC["lab_conditions"])[0]
+        result["atomic_optimum_lab"] = checked.get("lab_peak") or optimum(a, grid, a.ATOMIC["lab_conditions"])[0]
+    if validated_grid:
+        result["rate_source"] = validated_grid["rate_source"]
     (h.ws / "three_optima.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     path = h.ws / "analysis.json"
     analysis = json.loads(path.read_text(encoding="utf-8"))

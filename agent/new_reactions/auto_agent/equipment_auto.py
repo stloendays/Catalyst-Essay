@@ -174,7 +174,7 @@ ROLE_OF = {"compressor": "shaft", "pump": "shaft", "fired_heater": "heat", "heat
            "reactor_vessel": "reactor", "vessel_vertical": "vessel", "trays": "vessel"}
 
 
-def unit_items(u, tph):
+def unit_items(u, tph, *, suppressed=()):
     """Field items; a unit whose fields give none keeps the A22 type-based sizing (reactor units, typed columns)."""
     f = field_items(u, tph)
     try:
@@ -187,6 +187,12 @@ def unit_items(u, tph):
     items = []
     for role, lst in f.items():
         for kind, size, pg, dia, note in lst:
+            duty_field = {"heat recovery exchanger": "recovered_heat_GJ_per_t", "cooler": "cooling_duty_GJ_per_t"}
+            thermal_field = duty_field.get(note)
+            if role == "heat" or note == "heater (bought heat duty)":
+                thermal_field = "heat_duty_GJ_per_t"
+            if (u.get("name"), thermal_field) in suppressed:
+                continue
             items.append(dict(unit=u.get("name"), role=role.replace("_legacy_", ""), kind=kind, size=size, pressure_barg=pg,
                               diameter_m=dia, source="unit fields" if not role.startswith("_legacy_") else "unit type",
                               note=note))
@@ -356,7 +362,8 @@ def _prices(ws):
     return None, None
 
 
-def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, furnace_duty=False):
+def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, furnace_duty=False,
+            engineering=None, suppressed=()):
     """Replace capital, energy and the balance fields of one plant_cost output by the harness accounting (in place)."""
     if not isinstance(out, dict) or out.get("accounting"):
         return out
@@ -375,7 +382,15 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
     if furnace_duty:
         for u in units:
             _set_furnace_duty(u)
-    items = [it for u in units for it in unit_items(u, tph)] + reactor_items(physics, units, tph)
+    if engineering is not None:
+        for u in units:
+            # A24 energy comes from the explicit carrier fields. The primary-energy total is derived below.
+            purchased = _n(u.get("purchased_fuel_GJ_per_t"))
+            power = electricity(u)
+            if _n(u.get("purchased_energy_GJ_per_t")) > 1e-6 and not (purchased or power):
+                engineering["failures"].append(f"{u['name']}: declare purchased fuel or final electricity explicitly")
+            u["purchased_energy_GJ_per_t"] = purchased
+    items = [it for u in units for it in unit_items(u, tph, suppressed=suppressed)] + reactor_items(physics, units, tph)
     add, fails = closures(out, items, units, tph, ws)
     titems, tmsgs = trace_audit(calls, units, tph)
     items += add
@@ -400,9 +415,15 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
     reactor_unit = next((u.get("name") for u in units if _low(u, "type") == "reactor"), names[0])
     for it in items:
         n = it["unit"] if it["unit"] in per else reactor_unit
-        per[n] += it.get("bare_module_usd", 0.0)
+        bare = it.get("bare_module_usd", 0.0)
+        if engineering is not None:
+            it["installed_usd"] = cf.TOTAL_MODULE * bare + cf.AUXILIARY * it.get("base_usd", 0.0)
+            per[n] += it["installed_usd"]
+        else:
+            per[n] += bare
     for u in units:
-        share = per[u.get("name")] / cbm if cbm else 0.0
+        denominator = total if engineering is not None else cbm
+        share = per[u.get("name")] / denominator if denominator else 0.0
         u["capex_usd"] = total * share
         u["capex_basis"] = dict(method="size_based", correlation="Turton bare module (equipment_auto, A23)",
                                 cost_year=cf.COST_YEAR, installed=True, installation_factor=1.0, share=share,
@@ -422,6 +443,8 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
     parts["capital"] = cf.capital_usd_per_t(total, cap)
     if pe_gj is not None:
         parts["energy"] = elec * pe_gj + fuel * (pf or 0.0)
+    if engineering is not None and "catalyst" in engineering:
+        parts["catalyst"] = engineering["catalyst"]["usd_per_t_product"]
     out["cost_usd_per_t"] = sum(_n(v) for v in parts.values())
     bal.update(capex_usd=total, capacity_t_per_y=cap, operating_hours_per_y=hours_per_y, electricity_GJ_per_t=elec,
                purchased_fuel_GJ_per_t=fuel, internal_fuel_GJ_per_t=internal,
@@ -439,4 +462,6 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
                     primary_GJ_per_t=bal["energy_GJ_per_t"], electricity_price_usd_per_GJ=pe_gj, fuel_price_usd_per_GJ=pf),
         failures=fails, warnings=warnings, agent=agent,
         differences=dict(capital_usd_per_t=parts["capital"] - old_cap, energy_usd_per_t=_n(parts.get("energy")) - old_en))
+    if engineering is not None:
+        out["accounting"]["engineering"] = engineering
     return out

@@ -138,6 +138,7 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
             with contextlib.redirect_stdout(io.StringIO()):
                 out = m.reference()
                 failures = check_physics(m, out, flow, basis=basis, ledger=True, design=True)
+                failures += out.get("accounting", {}).get("engineering", {}).get("failures", [])
                 if hybrid:
                     import registry
                     import interfaces

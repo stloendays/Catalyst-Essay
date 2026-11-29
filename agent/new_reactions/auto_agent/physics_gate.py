@@ -376,16 +376,19 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
         require(boundary["out_t_per_t"].get(product, 0) >= .99, f"product {product} out < 0.99 t/t")
     check("element_balance boundary_mass", boundary_balance)
 
+    engineering = ((out.get("accounting") or {}).get("engineering") or {}).get("reaction")
+
     def equilibrium():
         eq = equilibrium_conversion(nu, key, reactor["feed_mol_frac"], reactor["T_K"], reactor["P_bar"])
-        x = _number(reactor["per_pass_conversion"], 0)
+        x = (engineering["primary_conversion"] if engineering else _number(reactor["per_pass_conversion"], 0))
         require(x <= 1 and x <= eq + .03, f"reactor {key} conversion {x:g} exceeds equilibrium {eq:g} + 0.03")
     check("equilibrium", equilibrium)
 
     def heat():
-        q = reaction_dH(nu, reactor["T_K"]) * (1e6 / formula_mw(product) / nu[product]) / 1e9
+        q = (engineering["heat_GJ_per_t"] if engineering
+             else reaction_dH(nu, reactor["T_K"]) * (1e6 / formula_mw(product) / nu[product]) / 1e9)
         duty = _number(reactor["heat_duty_GJ_per_t"])
-        require(duty >= .9 * q if q > 0 else duty <= .9 * q,
+        require(engineering is not None or (duty >= .9 * q if q > 0 else duty <= .9 * q),
                 f"reactor heat duty {duty:g} GJ/t; reaction heat at reactor T_K {reactor['T_K']:g} is {q:g} GJ/t, so the "
                 f"duty must be {'>=' if q > 0 else '<='} 0.9 x {q:g} = {.9 * q:g} GJ/t")
         if q > 0:
