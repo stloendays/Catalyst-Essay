@@ -89,59 +89,71 @@ def scaled_target(target, capacity):
 
 
 def evaluate_targets(ref, targets, run=None):
-    """Read held-out quantities from the reference output, including boundary feeds."""
-    if not targets:
-        return {}
+    """Evaluate one target at a time so a failed atomic metric cannot erase plant results."""
+    from a23 import stamp
+    isolated = run is not None and stamp(run) >= "A26"
+    scores = {}
+    for name, target in targets.items():
+        try:
+            scores[name] = _evaluate_target(ref, target, run)
+        except Exception as exc:  # noqa: BLE001
+            if not isolated:
+                raise
+            scores[name] = dict(model=None, target=target.get("value"), tol=target.get("tol"),
+                                within=False, source=target.get("source"),
+                                reason=f"{type(exc).__name__}: {str(exc)[:240]}")
+    return scores
+
+
+def _evaluate_target(ref, t, run):
     b = ref["balances"]
-    tea = {}
-    for name, t in targets.items():
-        quantity = t["quantity"]
-        if quantity == "atomic_optimum_D":
-            got = None
-            if run:
-                if "conditions" in t:
-                    from atomic_layer import load_atomic, descriptor_grid, optimum
-                    a = load_atomic(Path(run))
-                    got = optimum(a, descriptor_grid(a), t["conditions"])[0]["D"]
-                elif (Path(run) / "three_optima.json").exists():
-                    got = json.loads((Path(run) / "three_optima.json").read_text(encoding="utf-8"))["atomic_optimum"]["D"]
-        elif quantity == "atomic_opt_weaker_than_ref_eV":
-            got = None
-            if run and "conditions" in t:
+    quantity = t["quantity"]
+    if quantity == "atomic_optimum_D":
+        got = None
+        if run:
+            if "conditions" in t:
                 from atomic_layer import load_atomic, descriptor_grid, optimum
                 a = load_atomic(Path(run))
-                d_opt = optimum(a, descriptor_grid(a), t["conditions"])[0]["D"]
-                d_ref = a.DESCRIPTORS.get(t["ref_metal"], {}).get("value")
-                sign = {"more_negative": 1.0, "more_positive": -1.0}.get(a.ATOMIC.get("stronger_binding"))
-                if d_ref is not None and sign is not None:
-                    got = sign * (float(d_opt) - float(d_ref))
-        elif quantity == "nh3_equiv_t_per_t":   # key feed + purchased furnace fuel as key-feed LHV equivalent
-            units = ref.get("physics", {}).get("units", [])
-            feed = ref.get("physics", {}).get("boundary", {}).get("in_t_per_t", {}).get(t.get("species", "NH3"))
-            got = None if feed is None else feed + sum(u.get("purchased_energy_GJ_per_t", 0) for u in units
-                                                      if u.get("type") == "furnace") / t.get("fuel_lhv_GJ_per_t", 18.6)
-        elif quantity == "fired_plus_power_GJ_per_t":
-            units = ref.get("physics", {}).get("units", [])
-            got = (b.get("energy_GJ_per_t") or 0) + sum(u.get("internal_fuel_GJ_per_t", 0) for u in units)
-        elif quantity.startswith("boundary_in:"):
-            got = ref.get("physics", {}).get("boundary", {}).get("in_t_per_t", {}).get(quantity.split(":", 1)[1])
-        else:
-            got = {"feed_t_per_t": b.get("key_feed_t_per_t"), "energy_GJ_per_t": b.get("energy_GJ_per_t"),
-                   "capex_usd_per_t_y": (b.get("capex_usd") or 0) / max(b.get("capacity_t_per_y") or 1, 1),
-                   "feed_share": ref["parts"].get("feed", 0) / ref["cost_usd_per_t"],
-                   "capital_share": ref["parts"].get("capital", 0) / ref["cost_usd_per_t"],
-                   "total_cost": ref["cost_usd_per_t"]}.get(quantity)
-        value = scaled_target(t, b.get("capacity_t_per_y"))
-        tea[name] = dict(model=got, target=value, tol=t.get("tol"),
-                         within=False if got is None else abs(got-value) <= t["tol_abs"] if "tol_abs" in t else within(got, value, t["tol"]), source=t["source"])
-        if "tol_abs" in t:
-            tea[name]["tol_abs"] = t["tol_abs"]
-        if got is None:
-            tea[name]["reason"] = "not reported"
-        if "scale_curve" in t:
-            tea[name]["scaled_target"] = value
-            tea[name]["scale_curve"] = t["scale_curve"]
-    return tea
+                got = optimum(a, descriptor_grid(a), t["conditions"])[0]["D"]
+            elif (Path(run) / "three_optima.json").exists():
+                got = json.loads((Path(run) / "three_optima.json").read_text(encoding="utf-8"))["atomic_optimum"]["D"]
+    elif quantity == "atomic_opt_weaker_than_ref_eV":
+        got = None
+        if run and "conditions" in t:
+            from atomic_layer import load_atomic, descriptor_grid, optimum
+            a = load_atomic(Path(run))
+            d_opt = optimum(a, descriptor_grid(a), t["conditions"])[0]["D"]
+            d_ref = a.DESCRIPTORS.get(t["ref_metal"], {}).get("value")
+            sign = {"more_negative": 1.0, "more_positive": -1.0}.get(a.ATOMIC.get("stronger_binding"))
+            if d_ref is not None and sign is not None:
+                got = sign * (float(d_opt) - float(d_ref))
+    elif quantity == "nh3_equiv_t_per_t":   # key feed + purchased furnace fuel as key-feed LHV equivalent
+        units = ref.get("physics", {}).get("units", [])
+        feed = ref.get("physics", {}).get("boundary", {}).get("in_t_per_t", {}).get(t.get("species", "NH3"))
+        got = None if feed is None else feed + sum(u.get("purchased_energy_GJ_per_t", 0) for u in units
+                                                  if u.get("type") == "furnace") / t.get("fuel_lhv_GJ_per_t", 18.6)
+    elif quantity == "fired_plus_power_GJ_per_t":
+        units = ref.get("physics", {}).get("units", [])
+        got = (b.get("energy_GJ_per_t") or 0) + sum(u.get("internal_fuel_GJ_per_t", 0) for u in units)
+    elif quantity.startswith("boundary_in:"):
+        got = ref.get("physics", {}).get("boundary", {}).get("in_t_per_t", {}).get(quantity.split(":", 1)[1])
+    else:
+        got = {"feed_t_per_t": b.get("key_feed_t_per_t"), "energy_GJ_per_t": b.get("energy_GJ_per_t"),
+               "capex_usd_per_t_y": (b.get("capex_usd") or 0) / max(b.get("capacity_t_per_y") or 1, 1),
+               "feed_share": ref["parts"].get("feed", 0) / ref["cost_usd_per_t"],
+               "capital_share": ref["parts"].get("capital", 0) / ref["cost_usd_per_t"],
+               "total_cost": ref["cost_usd_per_t"]}.get(quantity)
+    value = scaled_target(t, b.get("capacity_t_per_y"))
+    scored = dict(model=got, target=value, tol=t.get("tol"),
+                     within=False if got is None else abs(got-value) <= t["tol_abs"] if "tol_abs" in t else within(got, value, t["tol"]), source=t["source"])
+    if "tol_abs" in t:
+        scored["tol_abs"] = t["tol_abs"]
+    if got is None:
+        scored["reason"] = "not reported"
+    if "scale_curve" in t:
+        scored["scaled_target"] = value
+        scored["scale_curve"] = t["scale_curve"]
+    return scored
 
 
 def full_harness_decomposition(condition, grid, ts_shift_eV=None):
@@ -318,6 +330,7 @@ physical reverse branch with nonnegative intermediate ratios instead.
 
 def main(rx, runs, holdout_path=None, output_dir=None):
     from audit_holdout import require_eligible
+    from a23 import stamp
     hold = json.loads((Path(holdout_path) if holdout_path else HERE / "holdout" / f"{rx}.json").read_text(encoding="utf-8"))
     dest = Path(output_dir) if output_dir else HERE / "evaluation"
     builds, eligible = {}, []
@@ -371,6 +384,9 @@ def main(rx, runs, holdout_path=None, output_dir=None):
                                     group_targets=grouped,
                                     attribution_share=a.get("attribution_share"),
                                     costs=costs)
+            capital_scope = (ref.get("accounting", {}).get("engineering") or {}).get("capital_scope")
+            if capital_scope is not None:
+                builds[str(run)]["engineering_capital_scope"] = capital_scope
             try:   # per-unit engineering ledgers of the reference plant (V3.3.1 audit; evaluation side, read-only)
                 import importlib.util as _iu   # the harness library by path: a build's own frozen unitops.py may shadow it
                 _sp = _iu.spec_from_file_location("harness_unitops", HERE / "unitops.py")
@@ -383,7 +399,12 @@ def main(rx, runs, holdout_path=None, output_dir=None):
             except (KeyError, TypeError, ValueError, ZeroDivisionError, ImportError):
                 pass
             if hold.get("hidden_reference", {}).get("atomic") == "nh3_harness_decomposition":
-                builds[str(run)]["hidden_atomic_reference"] = hidden_atomic_reference(run, hold)
+                try:
+                    builds[str(run)]["hidden_atomic_reference"] = hidden_atomic_reference(run, hold)
+                except Exception as exc:  # noqa: BLE001
+                    if stamp(run) < "A26":
+                        raise
+                    builds[str(run)]["hidden_atomic_error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
         except Exception as e:  # noqa: BLE001
             builds[str(run)] = dict(error=f"{type(e).__name__}: {str(e)[:300]}", costs={})
     errors = {Path(k).name: v["error"] for k, v in builds.items() if "error" in v}

@@ -132,7 +132,7 @@ def _electric_heater(u):
             and _low(u, "boundary_role") not in NO_MACHINE_ROLES and _low(u, "type") not in ("compressor", "pump"))
 
 
-def field_items(u, tph):
+def field_items(u, tph, *, size_knockout=False):
     """{role: [(kind, size, pressure_barg, diameter, note)]} from the unit's physical fields."""
     out = {}
     feed = u.get("feed") if isinstance(u.get("feed"), dict) else {}
@@ -163,7 +163,17 @@ def field_items(u, tph):
             ex.append(("heat_exchanger", cf._kw(d, tph) / (cf.U_KW_M2K * cf.DT_LM_K), pg, None, "heater (bought heat duty)"))
     if ex:
         out["exchange"] = ex
-    if _separator(u):
+    if size_knockout and _low(u, "type") == "knockout":
+        vapor = u.get("vapor_kmol_per_t")
+        n = sum(_n(x) for x in vapor.values()) if isinstance(vapor, dict) else 0.0
+        n = n or _n(feed.get("kmol_per_t"))
+        temperature = _n(u.get("T_K")) or _n(u.get("T_process_out_K"))
+        pressure = _n(u.get("P_bar")) or _n(feed.get("P_bar")) or _n(u.get("P_in_bar"))
+        if n > 0 and temperature > 0 and pressure > 0:
+            volume = cf._gas_m3_per_s(n, tph, temperature, pressure) * cf.SEP_RESIDENCE_S
+            out["vessel"] = [("vessel_vertical", volume, max(0, pressure - 1.01325),
+                              cf._vessel_diameter(min(volume, 520.0)), "knockout vessel (one shell; separator residence basis)")]
+    elif _separator(u):
         v = cf.size_unit(dict(u, type="separation"), tph)
         if v:
             out["vessel"] = [(k, s, p, d, "separator vessel" if k != "trays" else "column trays") for k, s, p, d in v]
@@ -174,9 +184,9 @@ ROLE_OF = {"compressor": "shaft", "pump": "shaft", "fired_heater": "heat", "heat
            "reactor_vessel": "reactor", "vessel_vertical": "vessel", "trays": "vessel"}
 
 
-def unit_items(u, tph, *, suppressed=()):
+def unit_items(u, tph, *, suppressed=(), size_knockout=False):
     """Field items; a unit whose fields give none keeps the A22 type-based sizing (reactor units, typed columns)."""
-    f = field_items(u, tph)
+    f = field_items(u, tph, size_knockout=size_knockout)
     try:
         legacy = [] if f else cf.size_unit(u, tph)
     except Exception:  # noqa: BLE001
@@ -233,13 +243,14 @@ def _basis_feeds(ws):
     return out
 
 
-def closures(out, items, units, tph, ws):
+def closures(out, items, units, tph, ws, reactor_supplied=None):
     """Closure items and their failure messages."""
     add, fails = [], []
     physics = out.get("physics") or {}
     reactors = _reactors(physics)
     q = sum(max(0.0, _n(r.get("heat_duty_GJ_per_t"))) for r in reactors)
-    heat_kw = sum(i["size"] for i in items if i["role"] == "heat")
+    heat_kw = (cf._kw(reactor_supplied, tph) if reactor_supplied is not None else
+               sum(i["size"] for i in items if i["role"] == "heat"))
     need_kw = cf._kw(q, tph)
     if q > 0 and heat_kw < HEAT_CLOSE * need_kw:
         gap = need_kw - heat_kw
@@ -363,7 +374,7 @@ def _prices(ws):
 
 
 def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, furnace_duty=False,
-            engineering=None, suppressed=()):
+            engineering=None, suppressed=(), size_knockout=False):
     """Replace capital, energy and the balance fields of one plant_cost output by the harness accounting (in place)."""
     if not isinstance(out, dict) or out.get("accounting"):
         return out
@@ -390,8 +401,15 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
             if _n(u.get("purchased_energy_GJ_per_t")) > 1e-6 and not (purchased or power):
                 engineering["failures"].append(f"{u['name']}: declare purchased fuel or final electricity explicitly")
             u["purchased_energy_GJ_per_t"] = purchased
-    items = [it for u in units for it in unit_items(u, tph, suppressed=suppressed)] + reactor_items(physics, units, tph)
-    add, fails = closures(out, items, units, tph, ws)
+    items = [it for u in units for it in unit_items(u, tph, suppressed=suppressed, size_knockout=size_knockout)]
+    if size_knockout:
+        sized_knockouts = {i["unit"] for i in items if i["role"] == "vessel"}
+        for u in units:
+            if _low(u, "type") == "knockout" and u["name"] not in sized_knockouts:
+                engineering["failures"].append(
+                    f"{u['name']}: knockout sizing needs vapor_kmol_per_t or feed.kmol_per_t, plus temperature and pressure")
+    items += reactor_items(physics, units, tph)
+    add, fails = closures(out, items, units, tph, ws, (engineering or {}).get("reactor_supplied_GJ_per_t"))
     titems, tmsgs = trace_audit(calls, units, tph)
     items += add
     cbm, cbm0 = price(items)

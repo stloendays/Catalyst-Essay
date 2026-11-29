@@ -56,6 +56,7 @@ def wrap_model(m, ws):
     import model_isolation as mi
     import a24
     import a25
+    import a26
     if getattr(m, "_a23_wrapped", False):
         return m
     card = _card(ws)
@@ -65,10 +66,13 @@ def wrap_model(m, ws):
     furnace_duty = version >= FURNACE_DUTY_AMENDMENT
     engineering = version >= a24.A24
     fresh = version >= a25.VERSION
+    physical_routing = version >= a26.VERSION
     issued = ContextVar("harness_accounting", default=None)
     if engineering:
         flowsheet = json.loads((Path(ws) / "flowsheet.json").read_text(encoding="utf-8"))
         prices = json.loads((Path(ws) / "prices.json").read_text(encoding="utf-8"))["prices"]
+    if physical_routing:
+        feeds = equipment_auto._basis_feeds(ws)
 
     def wrapped(fn, reference=False):
         def call(*a, **k):
@@ -99,9 +103,13 @@ def wrap_model(m, ws):
             if engineering and isinstance(out, dict) and not out.get("accounting"):
                 rec = out.get("record", {}) if reference else (a[0] if a else k.get("rec", {}))
                 closure, suppressed = a24.diagnose(out, m.REACTION, rec, m.PARAMS, prices, flowsheet)
+                if physical_routing:
+                    a26.apply(closure, suppressed, out["physics"], flowsheet, feeds)
             evaluated_capacity = getattr(m, "_comparison_capacity_t_per_y", None) or cap
             result = equipment_auto.account(out, ws, hours, evaluated_capacity, calls, furnace_duty=furnace_duty,
-                                            engineering=closure, suppressed=suppressed)
+                                            engineering=closure, suppressed=suppressed, size_knockout=physical_routing)
+            if physical_routing and closure is not None:
+                closure["capital_scope"] = a26.capital_scope(result["physics"], result["accounting"]["equipment"])
             if results is not None and isinstance(result, dict):
                 results.append(result.get("accounting"))
             return result
@@ -204,9 +212,11 @@ The impact map moves a parameter by +-10 % only inside its valid range and repor
 
 def install(h):
     import a24
+    import a26
     if getattr(h, "amendment", "") >= FURNACE_DUTY_AMENDMENT:
         furnace = ("\nFor a fired heater, record absorbed thermal duty as heat_duty_GJ_per_t. "
                          "Record the fuel split separately and use power_GJ_per_t only for actual shaft work. "
                          "Furnace capital is checked against absorbed duty, including heat supplied by internal fuel.\n")
-        return PROMPT + furnace + (a24.PROMPT if h.amendment >= a24.A24 else "")
+        return (PROMPT + furnace + (a24.PROMPT if h.amendment >= a24.A24 else "")
+                + (a26.PROMPT if h.amendment >= a26.VERSION else ""))
     return PROMPT

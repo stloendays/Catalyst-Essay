@@ -90,6 +90,8 @@ def audit(run_dir, rxn, holdout_path=None, output_dir=None):
 
 def _audit_evidence(run, rxn, manifest, output_dir):
     """Use source and access records for A24, while retaining ambiguous text findings for review."""
+    from a23 import stamp
+    observed_run = stamp(run) >= "A26"
     identifiers = [unquote(s).strip().lower() for key in ("dois", "url_fragments") for s in manifest.get(key, []) if s.strip()]
     keys = [[k.lower() for k in ks if k.strip()] for ks in manifest.get("keyword_sets", [])]
     hits, exposure, ambiguous = [], [], []
@@ -124,6 +126,9 @@ def _audit_evidence(run, rxn, manifest, output_dir):
                     blocked += bool(row.get("holdout_blocked"))
                     named += bool(row.get("holdout_named"))
                     continue  # guard-denied actions contain identifiers in system text
+                if observed_run and row.get("holdout_hit"):
+                    flag(where, "runtime recorded exposure to a held-out source", "exposure")
+                    continue
                 tool = row.get("tool")
                 if tool in ("download_papers", "open_url", "fetch_paper"):
                     args = json.dumps(row.get("args", {}), ensure_ascii=False)
@@ -134,8 +139,15 @@ def _audit_evidence(run, rxn, manifest, output_dir):
                     scan(where, str(row["message"]), "review", "notice")
                 if tool in ("write_file", "run_python") and re.search(r"\bholdout[/\\]", json.dumps(row.get("args", {})), re.I):
                     flag(where, "agent references a holdout path", "review")
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         flag("trace.jsonl", f"audit input incomplete: {exc}", "review")
+    ledger = run / "ledger.json"
+    if observed_run and ledger.is_file():
+        try:
+            if json.loads(ledger.read_text(encoding="utf-8")).get("status") == "invalid: holdout leak":
+                flag("ledger.json", "runtime stopped on held-out source exposure", "exposure")
+        except (OSError, ValueError, AttributeError):
+            flag("ledger.json", "unreadable runtime status", "review")
 
     for filename in ("sources.csv", "records.csv", "candidates.csv"):
         p = run / filename
@@ -168,7 +180,8 @@ def _audit_evidence(run, rxn, manifest, output_dir):
     if report.is_file():
         for i, line in enumerate(report.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             scan(f"report.md:{i}", line, "review", "notice")
-    res = dict(run=str(run), rxn=rxn, audit_version="A24", leak=bool(exposure), review_required=bool(ambiguous),
+    res = dict(run=str(run), rxn=rxn, audit_version="A26" if observed_run else "A24",
+               leak=bool(exposure), review_required=bool(ambiguous),
                eligible=not exposure and not ambiguous, n_hits=len(hits), hits=hits[:30],
                confirmed_hits=exposure[:30], review_hits=ambiguous[:30], downloads_blocked=blocked,
                searches_withheld=withheld, named_refused=named)

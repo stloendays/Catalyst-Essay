@@ -391,7 +391,10 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
         require(engineering is not None or (duty >= .9 * q if q > 0 else duty <= .9 * q),
                 f"reactor heat duty {duty:g} GJ/t; reaction heat at reactor T_K {reactor['T_K']:g} is {q:g} GJ/t, so the "
                 f"duty must be {'>=' if q > 0 else '<='} 0.9 x {q:g} = {.9 * q:g} GJ/t")
-        if q > 0:
+        routing = ((out.get("accounting") or {}).get("engineering") or {}).get("reactor_supplied_GJ_per_t")
+        if q > 0 and routing is not None:
+            require(routing >= .9 * q, "verified reactor heat supply below duty")
+        elif q > 0:
             supply = sum(_number(u["purchased_energy_GJ_per_t"], 0) + _number(u["internal_fuel_GJ_per_t"], 0) for u in units)
             require(supply >= duty, "reactor heat supply below duty")
     check("reaction_heat heat_supply", heat)

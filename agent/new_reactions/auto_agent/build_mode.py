@@ -78,10 +78,11 @@ import a19_tools
 import a20
 import a21
 import a25
+import a26
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = a25.VERSION       # stamp for new builds; earlier amendments are read from their workspaces
+FEEDBACK_AMENDMENT = a26.VERSION       # stamp for new builds; earlier amendments are read from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
