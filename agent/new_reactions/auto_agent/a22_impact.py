@@ -78,9 +78,13 @@ def compute(ws, m, ref, recs, bounded=False):
     typ = {r.get("parameter"): (r.get("type") or "").strip().lower() for r in rows}
     keys = [k for k in typ if k in m.PARAMS and isinstance(m.PARAMS[k], (int, float)) and not isinstance(m.PARAMS[k], bool)]
     params = []
+    zero_baselines = []
     for k in keys[:MAX_PARAMS]:
         v = float(m.PARAMS[k])
         if v == 0:
+            if getattr(m, "_a27_research", False):
+                zero_baselines.append(k)
+                continue
             params.append(dict(parameter=k, type=typ[k], elasticity=None, note="value 0: elasticity undefined"))
             continue
         hi = lo = None
@@ -144,6 +148,8 @@ def compute(ws, m, ref, recs, bounded=False):
                high=[p for p in params if p["tier"] == "HIGH"], low=[p["parameter"] for p in params if p["tier"] == "LOW"],
                moves_ranking=moved, rule=f"E = (C(1.1p) - C(0.9p)) / (0.2 C); HIGH if |E| >= {HIGH_E} or it moves the ranking"
                + ("; A23: steps inside the valid range (shortened to 5/2/1 % or one-sided at a domain limit)" if bounded else ""))
+    if zero_baselines:
+        doc["undefined_relative_elasticity_at_zero"] = zero_baselines
     (ws / FILE).write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
     return doc
 

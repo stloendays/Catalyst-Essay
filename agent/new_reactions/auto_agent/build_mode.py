@@ -78,11 +78,11 @@ import a19_tools
 import a20
 import a21
 import a25
-import a26
+import a27
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = a26.VERSION       # stamp for new builds; earlier amendments are read from their workspaces
+FEEDBACK_AMENDMENT = a27.VERSION       # stamp for new builds; earlier amendments are read from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -682,6 +682,8 @@ class BuildMixin:
                "lab_feed": {"default_y_key": None, "default_ratio": ({cofeed: None} if cofeed and cofeed != "none" else {})}}
         if a19_on(self):
             cfg["corrections"] = a19_tools.corrections_map(self.ws)      # A19: literature corrections
+        if getattr(self, "amendment", "") >= a27.VERSION:
+            cfg["comparison_context"] = True
         return cfg
 
     def b_estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation):
@@ -786,6 +788,9 @@ class BuildMixin:
                 recs.append(dict(paper=r["paper"], idx=r["idx"], catalyst=r["catalyst"], T_K=r["T_K"], P_bar=r["P_bar"], X=r["X"],
                                  S=r["S"], r=r["r"], y_key=r["y_key"], y_cofeed=r["y_h2"], t_cycle_h=r["t_cycle_h"],
                                  components=json.loads(r["elements"]), location=r["location"], page=r.get("page")))
+                if "lab_pressure_reported" in r:
+                    recs[-1].update(lab_pressure_reported=r["lab_pressure_reported"], sv=r["sv"], sv_basis=r["sv_basis"],
+                                    time_on_stream_h=r["time_on_stream_h"], r_src=r["r_src"])
         return recs
 
     def b_check_model(self):
@@ -913,6 +918,11 @@ class BuildMixin:
                 a25.json_file(self.ws / "evidence_debt.json"))
         key = dict(reference_cost=(an.get("reference") or {}).get("cost"), cheapest=an.get("cheapest"),
                    n_usable=an.get("n_usable"), open_debt=[x["item"] for x in debt.get("items", []) if x.get("status") == "open"])
+        if "matched_choices" in an:
+            decision = an["matched_choices"]
+            key["lowest_costed_record"] = key.pop("cheapest")
+            key["matched_productivity_switches"] = [decision["switches"], decision["groups"]]
+            key["decision_details"] = "report.md / analysis.json: matched_choices"
         failed = next((s.split(":", 1)[0] for s in log if ": FAILED: " in s), None)
         nxt = (f"fix the failure of {failed} shown in steps (later steps were not run), then call it again" if failed else
                "resolve the open debt items (resolve_debt)" if key["open_debt"] else
@@ -1127,6 +1137,7 @@ class BuildMixin:
         if fresh:
             a25.engineering_costed(ref)
         c_ref = ref["cost_usd_per_t"]
+        modern = getattr(self, "amendment", "") >= a27.VERSION
         rows = []
         for r in recs:
             o = m.plant_cost(r)
@@ -1135,6 +1146,9 @@ class BuildMixin:
             rows.append(dict(r, cost=o["cost_usd_per_t"], **{"part_" + k: v for k, v in o["parts"].items()},
                              plant_T_K=o["operating"].get("T_K"), plant_P_bar=o["operating"].get("P_bar"),
                              per_pass=o["operating"].get("per_pass_conversion")))
+            if modern:
+                limit = a27.record_limit(m.REACTION, r)
+                rows[-1].update(lab_equilibrium_X=limit, lab_equilibrium_status=a27.equilibrium_status(limit, r["X"]))
         df = pd.DataFrame(rows)
         df.drop(columns=["components"]).to_csv(self.ws / "costs.csv", index=False)
         df["group"] = [f"{p} | {round(P, 1)} bar | y {round(y or 0, 3)}" for p, P, y in zip(df.paper, df.P_bar, df.y_key)]
@@ -1189,6 +1203,9 @@ class BuildMixin:
         import a22
         if a22.a22_on(self):                   # A22: leading group within the tie tolerance, near-equilibrium records apart
             s["a22_ranking"] = a22.ranking(m, df, ref)
+            if modern:
+                s["cheapest"]["lab_equilibrium_status"] = best.lab_equilibrium_status
+                s["matched_choices"] = a27.matched_choices(m, rows)
             try:                               # A22: three defined cost metrics, catalyst table, report figures
                 import a22_metrics
                 mt, table = a22_metrics.analyse(m, df, ref, recs, s["a22_ranking"])
@@ -1207,6 +1224,11 @@ class BuildMixin:
             s["input_fingerprint"] = fp
             s["attribution_records_costed"] = {k: {"costed": n, "attempted": len(recs)} for k, n in attr_costed.items()}
         (self.ws / "analysis.json").write_text(json.dumps(s, indent=1, default=str), encoding="utf-8")
+        if modern:
+            choices = s["matched_choices"]
+            return json.dumps(dict(n_usable=s["n_usable"], reference=s["reference"], lowest_costed_record=s["cheapest"],
+                                   matched_groups=choices["groups"], productivity_switches=choices["switches"],
+                                   details="analysis.json and report.md"))
         return json.dumps(s, default=str)
 
     def finish_build(self):

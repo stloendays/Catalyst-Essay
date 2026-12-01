@@ -57,6 +57,7 @@ def wrap_model(m, ws):
     import a24
     import a25
     import a26
+    import a27
     if getattr(m, "_a23_wrapped", False):
         return m
     card = _card(ws)
@@ -118,6 +119,7 @@ def wrap_model(m, ws):
         return call
     m.plant_cost, m.reference = wrapped(m.plant_cost), wrapped(m.reference, reference=True)
     m._a25_accounting = fresh
+    m._a27_research = version >= a27.VERSION
     m._a23_wrapped = True
     m._capex_fixed = True
     return m

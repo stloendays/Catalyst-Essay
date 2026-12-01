@@ -270,6 +270,10 @@ def render(h, closing=False):
         L.append("")
 
     field("answer")
+    an = _json(ws / "analysis.json") or {}
+    if "matched_choices" in an:
+        import a27
+        L += a27.report_lines(an["matched_choices"])
     # records per paper
     try:
         with open(ws / "records.csv", encoding="utf-8") as fh:
@@ -330,12 +334,18 @@ def render(h, closing=False):
         if ref.get("operating"):
             L += ["Operating point: " + ", ".join(f"{k} = {_fmt(v, 3)}" for k, v in ref["operating"].items()), ""]
     # analysis
-    an = _json(ws / "analysis.json") or {}
     if an:
         ch = an.get("cheapest") or {}
-        L += ["## Ranking (run_analysis)", "", f"{an.get('n_usable')} usable records from {an.get('papers')} papers costed; "
-              f"{an.get('below_reference')} below the reference. Cheapest: {ch.get('catalyst')} ({ch.get('paper')}) at "
-              f"{_fmt(ch.get('T_C'))} °C, {_fmt(ch.get('cost'))} USD/t.", ""]
+        L += ["## Ranking (run_analysis)", ""]
+        if "lab_equilibrium_status" in ch:
+            L += [f"Costed {an['n_usable']} usable records from {an['papers']} papers. {an['below_reference']} fall below "
+                  f"the reference cost. The lowest-cost record is {ch['catalyst']} ({ch['paper']}), measured at "
+                  f"{_fmt(ch['T_C'])} °C, with a modelled cost of {_fmt(ch['cost'])} USD/t. "
+                  f"Its laboratory equilibrium assessment is {ch['lab_equilibrium_status'].replace('_', ' ')}.", ""]
+        else:
+            L += [f"{an.get('n_usable')} usable records from {an.get('papers')} papers costed; "
+                  f"{an.get('below_reference')} below the reference. Cheapest: {ch.get('catalyst')} ({ch.get('paper')}) at "
+                  f"{_fmt(ch.get('T_C'))} °C, {_fmt(ch.get('cost'))} USD/t.", ""]
         rk = []
         for metric, lv in (an.get("ranking") or {}).items():
             for level, d in (lv or {}).items():

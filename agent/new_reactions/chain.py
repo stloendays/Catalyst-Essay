@@ -141,6 +141,23 @@ def extract(ws, client_factory, model, reaction, key, product, cofeed, scope, st
 
 
 # ------------------------------------------------------------------ normalisation
+def comparison_age_hours(value):
+    """Numeric age for comparing measurements of the same catalyst state."""
+    amount = nz.num(value)
+    if amount is None or amount < 0 or value.get("qualifier") in ("<", ">"):
+        return None
+    unit = (value.get("unit") or "").strip().lower()
+    if amount == 0 or unit in ("h", "hr", "hrs", "hour", "hours"):
+        return amount
+    if unit in ("s", "sec", "secs", "second", "seconds"):
+        return amount / 3600
+    if unit.startswith(("min", "day")) or unit == "d":
+        return nz.hours(value)
+    if unit in ("wk", "week", "weeks"):
+        return amount * 168
+    return None
+
+
 def normalise(ws, cfg):
     key, product = cfg["stoich"]["key"], cfg["stoich"]["product"]
     nz.MW.update({s: v["MW"] for s, v in cfg["species"].items()})
@@ -160,7 +177,8 @@ def normalise(ws, cfg):
             act = [e for e in els if e[2] in ("active_metal", "active_oxide")]
             metal_wt = sum(e[1] for e in act if e[1]) if act else None
             T = nz.temp_K(x["temperature"])
-            P = nz.pres_bar(x["pressure"]) or 1.01325
+            reported_pressure = nz.pres_bar(x["pressure"])
+            P = reported_pressure or 1.01325
             X, S, Y = nz.frac(x["key_conversion"]), nz.frac(x["product_selectivity"]), nz.frac(x["product_yield"])
             if X is None and Y is not None and S:
                 X = Y / S
@@ -215,6 +233,9 @@ def normalise(ws, cfg):
                              sv=f"{nz.num(x['space_velocity'])} {x['space_velocity'].get('unit') or ''}".strip(), usable=ok,
                              **({"S_src": s_src} if cfg["stoich"].get("S_default") is not None else {}),
                              **({"corrected": ";".join(done)} if fixes is not None else {})))
+            if cfg.get("comparison_context"):
+                rows[-1].update(lab_pressure_reported=bool(reported_pressure and reported_pressure > 0),
+                                sv_basis=x.get("space_velocity_basis"), time_on_stream_h=comparison_age_hours(x.get("time_on_stream")))
     with open(Path(ws) / "records.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, list(rows[0]))
         w.writeheader()

@@ -1,4 +1,5 @@
 """Run the offline acceptance suite sequentially, keeping complete per-script evidence."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,12 @@ TESTS+=['physics_gate_validate.py','tests_v3/validate_v36.py','tests_v3/validate
 TESTS += ['tests_v3/validate_a24.py']
 TESTS += ['tests_v3/validate_a25.py']
 TESTS += ['tests_v3/validate_a26.py']
+TESTS += ['tests_v3/validate_a27.py']
 
 if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--output', type=Path, default=A/'tests_v3/v36_test_results.json')
+    output=parser.parse_args().output
     results=[]
     for name in TESTS:
         start=time.monotonic()
@@ -41,6 +46,7 @@ with tempfile.TemporaryDirectory(prefix='v36-evaluation-copy-') as t:
         if p.returncode:
             print((p.stdout+p.stderr)[-2000:],flush=True)
     summary=dict(passed=sum(r['passed'] for r in results),failed=sum(not r['passed'] for r in results),results=results)
-    (A/'tests_v3/v36_test_results.json').write_text(json.dumps(summary,ensure_ascii=False,indent=1),encoding='utf-8')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    output.write_text(json.dumps(summary,ensure_ascii=False,indent=1),encoding='utf-8')
     print(json.dumps({k:v for k,v in summary.items() if k!='results'}),flush=True)
     sys.exit(bool(summary['failed']))

@@ -139,18 +139,33 @@ def counterfactual(m, base, rec):
 def catalyst_table(m, df, ideal, leading_keys, saturated_col="saturated"):
     """One row per catalyst (paper, catalyst): best lab productivity and conversion, plant cost and catalyst-dependent
     cost of its best record not near equilibrium."""
-    import re
+    import a22
+    import pandas as pd
+    modern = getattr(m, "_a27_research", False)
+    if modern:
+        df = df.assign(catkey=df.catalyst.map(a22._catkey))
     rows = []
-    for (paper, cat), g in df.groupby(["paper", "catalyst"]):
+    for (paper, cat), g in df.groupby(["paper", "catkey" if modern else "catalyst"]):
         ok = g[~g[saturated_col]]
         if ok.empty:
             continue
-        b = ok.loc[ok.cost.idxmin()]
-        key = re.sub(r"\s+", "", str(cat).lower())
-        rows.append(dict(paper=paper, catalyst=cat, lab_rate_max=float(g.r.max()), lab_conversion_max=float(g.X.max()),
+        b = ok.sort_values(["cost", "idx"]).iloc[0] if modern else ok.loc[ok.cost.idxmin()]
+        evidence = ok if modern else g
+        key = (paper, cat) if modern else a22._catkey(cat)
+        temp = b.get("plant_T_K") if modern else b.T_K
+        rows.append(dict(paper=paper, catalyst=b.catalyst if modern else cat,
+                         lab_rate_max=float(evidence.r.max()), lab_conversion_max=float(evidence.X.max()),
                          plant_cost=float(b.cost), catalyst_dependent=max(0.0, float(b.cost) - ideal), idx=int(b.idx),
-                         plant_T_K_of_best=float(b.T_K), leading=key in leading_keys))
+                         plant_T_K_of_best=float(temp) if pd.notna(temp) else None, leading=key in leading_keys))
+        if modern:
+            rows[-1]["lab_T_K_of_best"] = float(b.T_K)
     rows.sort(key=lambda r: r["catalyst_dependent"])
+    if modern:
+        for rank, field, ascending in (("plant_rank", "plant_cost", True), ("lab_rank", "lab_rate_max", False)):
+            ranks = pd.Series([r[field] for r in rows], dtype=float).rank(method="min", ascending=ascending)
+            for row, value in zip(rows, ranks):
+                row[rank] = int(value)
+        return rows
     for i, r in enumerate(rows):
         r["plant_rank"] = i + 1
     for i, r in enumerate(sorted(rows, key=lambda r: -r["lab_rate_max"])):
@@ -172,10 +187,13 @@ def analyse(m, df, ref, recs, rk):
     import a22
     base = dict(ref["record"])
     ideal = rk.get("ideal_plant_cost_exact", rk.get("ideal_plant_cost")) or 0.0
-    leading = {a22._catkey(g["catalyst"]) for g in rk.get("leading_group", [])}
+    modern = getattr(m, "_a27_research", False)
+    leading = {((g["paper"], a22._catkey(g["catalyst"])) if modern else a22._catkey(g["catalyst"]))
+               for g in rk.get("leading_group", [])}
     d = df.copy()
     if "saturated" not in d:
-        d["saturated"] = [a22.saturated(m, r) for r in d.to_dict("records")]
+        d["saturated"] = (d.lab_equilibrium_status == "lower_bound" if modern and "lab_equilibrium_status" in d
+                          else [a22.saturated(m, r) for r in d.to_dict("records")])
     table = catalyst_table(m, d, ideal, leading)
     out = dict(definitions=DEFINITIONS)
     ok = [r for i, r in enumerate(recs) if not a22.saturated(m, r)]
@@ -189,6 +207,15 @@ def analyse(m, df, ref, recs, rk):
             if rec is not None:
                 cf[label] = counterfactual(m, base, rec)
     out["counterfactual_contribution"] = cf
+    if modern:
+        import pandas as pd
+        lab = pd.Series([r["lab_rank"] for r in table], dtype=float)
+        plant = pd.Series([r["plant_rank"] for r in table], dtype=float)
+        rho = lab.corr(plant, method="spearman") if len(lab) >= 3 and min(lab.nunique(), plant.nunique()) > 1 else None
+        out["lab_vs_plant"] = dict(n_catalysts=len(table), spearman_lab_rate_vs_plant=round(rho, 3) if rho is not None else None,
+                                   lab_top_is_plant_top=any(r["lab_rank"] == r["plant_rank"] == 1 for r in table) if table else None,
+                                   tied_ranks=True)
+        return out, table
     out["lab_vs_plant"] = dict(n_catalysts=len(table),
                                spearman_lab_rate_vs_plant=round(spearman([-r["lab_rate_max"] for r in table],
                                                                          [r["catalyst_dependent"] for r in table]) or 0, 3)
@@ -247,7 +274,12 @@ def report_lines(ws):
                   + (f", other record fields {cf['unexplained']:+.3f}" if abs(cf.get("unexplained") or 0) > 1e-6 else "")
                   + "."]
     lp = mt.get("lab_vs_plant") or {}
-    if lp.get("spearman_lab_rate_vs_plant") is not None:
+    if lp.get("tied_ranks") and lp["n_catalysts"]:
+        rho = lp.get("spearman_lab_rate_vs_plant")
+        L += ["", f"Productivity rank vs plant-cost rank across {lp['n_catalysts']} paper-catalyst entries "
+              f"(highest productivity and lowest cost rank first). Spearman correlation "
+              f"{rho if rho is not None else 'undefined'}. The sets of top-ranked entries overlap: {lp['lab_top_is_plant_top']}."]
+    elif lp.get("spearman_lab_rate_vs_plant") is not None:
         L += ["", f"Laboratory rate vs industrial catalyst-dependent cost over {lp['n_catalysts']} catalysts: Spearman "
                   f"{lp['spearman_lab_rate_vs_plant']}; the laboratory's top catalyst is the industrial top: "
                   f"{lp['lab_top_is_plant_top']}."]

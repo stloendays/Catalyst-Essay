@@ -143,7 +143,7 @@ def cost_figure(ws, ref, rk, metrics, bars):
     plt.close(fig)
 
 
-def ranking_figure(ws, table, rk):
+def ranking_figure(ws, table, rk, lab_vs_plant=None):
     import style as S
     pg = S.Page(183, 80)
     fig = pg.fig
@@ -168,12 +168,15 @@ def ranking_figure(ws, table, rk):
         best = min(pts, key=lambda r: r["catalyst_dependent"])
         labtop = max(pts, key=lambda r: r["lab_rate_max"])
         ax.margins(x=0.06, y=0.12)
-        for r, col, who in ((best, S.RED, "industrial best"), (labtop, S.DARK_B, "laboratory best")):
+        for r, col, who, rank in ((best, S.RED, "industrial best", "plant_rank"), (labtop, S.DARK_B, "laboratory best", "lab_rank")):
             # ringed points are named in the key, never over the data
-            ax.scatter([r["lab_rate_max"]], [r["catalyst_dependent"]], s=70, facecolor="none", edgecolor=col,
-                       lw=1.0, zorder=4, label=f"{who}: {_short(r['catalyst'], 24)}, {r['dep']:.3g}")
+            tied = [p for p in pts if p[rank] == 1] if lab_vs_plant else [r]
+            label = f"{who}: {_short(r['catalyst'], 24)}, {r['dep']:.3g}" if len(tied) == 1 else f"{who} ({len(tied)} tied)"
+            ax.scatter([p["lab_rate_max"] for p in tied], [p["catalyst_dependent"] for p in tied], s=70, facecolor="none",
+                       edgecolor=col, lw=1.0, zorder=4, label=label)
         from a22_metrics import spearman
-        rho = spearman([-r["lab_rate_max"] for r in pts], [r["dep"] for r in pts])
+        rho = (lab_vs_plant["spearman_lab_rate_vs_plant"] if lab_vs_plant else
+               spearman([-r["lab_rate_max"] for r in pts], [r["dep"] for r in pts]))
         if n_floor:
             ax.axhline(floor, color=S.MID, lw=0.5, ls=(0, (2, 2)), zorder=1)
             ax.text(0.99, floor, f"at the ideal plant: {n_floor}", transform=ax.get_yaxis_transform(), ha="right",
@@ -183,7 +186,8 @@ def ranking_figure(ws, table, rk):
     ax.legend(loc="upper left", bbox_to_anchor=(-0.02, -0.2), ncol=2, fontsize=6, handletextpad=0.3,
               columnspacing=1.0, borderaxespad=0)
     pg.letter("a", 2, 79)
-    pg.title("Laboratory rate vs industrial cost" + (f" (Spearman {rho:.2f}, {len(pts)} catalysts)" if pts else ""),
+    pg.title(("Productivity vs plant-cost rank" if lab_vs_plant else "Laboratory rate vs industrial cost")
+             + (f" (Spearman {rho:.2f}, {len(pts)} catalysts)" if rho is not None else ""),
              8, 78.2)
     # b  laboratory top 10: industrial rank
     k = min(10, len(table))
@@ -224,6 +228,7 @@ def draw(ws, ref, rk, table, metrics, ideal_parts=None, median_parts=None, best_
     cost_figure(ws, ref, rk, metrics or {}, bars)
     out.append("fig_cost_breakdown.png")
     if len(table) >= 3:
-        ranking_figure(ws, table, rk)
+        lab = (metrics or {}).get("lab_vs_plant") or {}
+        ranking_figure(ws, table, rk, lab if lab.get("tied_ranks") else None)
         out.append("fig_ranking.png")
     return out

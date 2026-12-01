@@ -250,6 +250,9 @@ def x_eq(m, rec):
 
 
 def saturated(m, rec):
+    if getattr(m, "_a27_research", False):
+        import a27
+        return a27.equilibrium_status(a27.record_limit(m.REACTION, rec), rec.get("X")) == "lower_bound"
     try:
         return float(rec.get("X") or 0) >= SAT_FRAC * x_eq(m, rec)
     except (TypeError, ValueError):
@@ -477,10 +480,18 @@ def envelope_failures(rows, m, ref, recs):
         if reaction_ledger:
             X = reaction_ledger["primary_conversion"]
         if T and P and X:
-            xe = min(x_eq(m, dict(T_K=T - APPROACH_K, P_bar=P, y_key=1.0)), x_eq(m, dict(T_K=T + APPROACH_K, P_bar=P, y_key=1.0)))
+            if getattr(m, "_a27_research", False):
+                from physics_gate import equilibrium_conversion
+                feed = ref["physics"]["reactor"]["feed_mol_frac"]
+                xe = min(equilibrium_conversion(m.REACTION["nu"], m.REACTION["key"], feed, probe, P)
+                         for probe in (T - APPROACH_K, T + APPROACH_K))
+                feed_basis = "reactor inlet feed"
+            else:
+                xe = min(x_eq(m, dict(T_K=T - APPROACH_K, P_bar=P, y_key=1.0)), x_eq(m, dict(T_K=T + APPROACH_K, P_bar=P, y_key=1.0)))
+                feed_basis = "pure key feed"
             if X > xe + 1e-9:
                 fails.append(f"per-pass conversion {X:.4g} > {xe:.4g}, the equilibrium conversion with a "
-                             f"{APPROACH_K:.0f} K approach at the plant ({T:.1f} K, {P:.3g} bar, pure key feed)")
+                             f"{APPROACH_K:.0f} K approach at the plant ({T:.1f} K, {P:.3g} bar, {feed_basis})")
     except Exception:  # noqa: BLE001
         pass
     return fails
@@ -633,11 +644,16 @@ def ranking(m, df, ref):
     """Near-tie group over catalysts (best non-saturated record each), catalyst share of the cost."""
     import pandas as pd
     d = df.copy()
-    d["saturated"] = [saturated(m, r) for r in d.to_dict("records")]
+    modern = getattr(m, "_a27_research", False)
+    d["saturated"] = (d.lab_equilibrium_status == "lower_bound" if modern and "lab_equilibrium_status" in d
+                      else [saturated(m, r) for r in d.to_dict("records")])
     d["catkey"] = [_catkey(c) for c in d.catalyst]
     ok = d[~d.saturated]
     if ok.empty:
-        return dict(status="no unsaturated record", n_saturated=int(d.saturated.sum()))
+        empty = dict(status="no unsaturated record", n_saturated=int(d.saturated.sum()))
+        if modern:
+            empty["n_costed"] = len(d)
+        return empty
     best = ok.loc[ok.groupby(["paper", "catkey"]).cost.idxmin()].sort_values("cost")
     c0 = float(best.cost.iloc[0])
     ideal = ideal_cost(m, ref, ideal_candidates(m, d))
@@ -653,12 +669,16 @@ def ranking(m, df, ref):
     ref_parts = ref.get("parts") or {}
     rc = float(ref.get("cost_usd_per_t") or 0)
     deps = (best.cost - ideal).tolist()
-    return dict(tie_rel=TIE_DEP_REL, basis="catalyst-dependent cost = plant cost - plant cost with an ideal catalyst",
+    coverage = {}
+    if modern and "lab_equilibrium_status" in d:
+        coverage = dict(n_unassessed=int((d.lab_equilibrium_status == "unassessed").sum()),
+                        leading_unassessed=int((tie.lab_equilibrium_status == "unassessed").sum()))
+    return dict(**coverage, tie_rel=TIE_DEP_REL, basis="catalyst-dependent cost = plant cost - plant cost with an ideal catalyst",
                 ideal_plant_cost=round(ideal, 2), ideal_plant_cost_exact=ideal, n_costed=int(len(d)), n_saturated=int(d.saturated.sum()),
                 n_catalysts=int(len(best)), cheapest_cost=round(c0, 2), best_catalyst_dependent=round(dep0, 3),
                 catalyst_dependent_median=round(float(sorted(deps)[len(deps) // 2]), 3),
                 catalyst_dependent_share_of_cost=round(dep0 / c0, 5) if c0 else None,
-                leading_group=group[:30], leading_group_size=len(group),
+                leading_group=group if modern else group[:30], leading_group_size=len(group),
                 runner_up_outside=(dict(catalyst=best.iloc[len(tie)].catalyst, paper=best.iloc[len(tie)].paper,
                                         cost=round(float(best.iloc[len(tie)].cost), 2),
                                         catalyst_dependent=round(float(best.iloc[len(tie)].cost) - ideal, 3))
@@ -707,7 +727,10 @@ def finish_errors(h):
     import a22_impact
     errs += a22_impact.high_assumptions(h.ws)
     an = _json(h.ws / "analysis.json", {}) or {}
-    if "ideal_plant_cost" not in (an.get("a22_ranking") or {}):
+    rk = an.get("a22_ranking") or {}
+    all_lower_bounds = (getattr(h, "amendment", "") >= "A27" and rk.get("status") == "no unsaturated record"
+                        and rk.get("n_costed", 0) > 0 and rk["n_costed"] == rk.get("n_saturated"))
+    if "ideal_plant_cost" not in rk and not all_lower_bounds:
         errs.append("rerun run_analysis (A22 near-tie ranking missing)")
     return errs
 
@@ -716,6 +739,8 @@ def report_lines(ws):
     an = _json(Path(ws) / "analysis.json", {}) or {}
     rk = an.get("a22_ranking") or {}
     if not rk.get("leading_group"):
+        if rk.get("n_costed") and rk.get("status") == "no unsaturated record":
+            return [f"All {rk['n_costed']} costed records have near-equilibrium rates. Their plant costs remain in costs.csv.", ""]
         return []
     L = ["## Leading group (A22, catalyst-dependent cost)", "",
          f"Catalyst-dependent cost = plant cost minus the plant cost with an ideal catalyst ({rk.get('ideal_plant_cost')} "
@@ -724,7 +749,11 @@ def report_lines(ws):
          f"{rk.get('catalyst_dependent_median')} USD/t. Leading group (within {100 * rk['tie_rel']:.0f} % of the best "
          f"catalyst-dependent cost): {rk['leading_group_size']} of {rk['n_catalysts']}; records near equilibrium (lower "
          f"bounds, not ranked): {rk['n_saturated']} of {rk['n_costed']}.", ""]
-    L += ["| catalyst | paper | T (°C) | catalyst-dependent (USD/t) | plant cost (USD/t) |", "|---|---|---|---|---|"]
+    if rk.get("n_unassessed"):
+        L += [f"The measured feed or pressure was insufficient for an equilibrium assessment in {rk['n_unassessed']} "
+              f"costed records. The leading group contains {rk['leading_unassessed']} entries with that status.", ""]
+    L += ["| catalyst | paper | lab T (°C) | catalyst-dependent (USD/t) | plant cost (USD/t) |" if "n_unassessed" in rk
+          else "| catalyst | paper | T (°C) | catalyst-dependent (USD/t) | plant cost (USD/t) |", "|---|---|---|---|---|"]
     L += [f"| {g['catalyst']} | {g['paper']} | {g['T_C']} | {g.get('catalyst_dependent')} | {g['cost']} |"
           for g in rk["leading_group"][:15]]
     ru = rk.get("runner_up_outside")
