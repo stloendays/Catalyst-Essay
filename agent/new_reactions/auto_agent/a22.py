@@ -288,29 +288,48 @@ def transfer_failures(m, recs, ref):
                     "rate is used as if measured at the plant. Transfer it (e.g. Arrhenius with the apparent activation "
                     "energy from kinetics_fit.apparent_Ea(rec, default))")
     groups = {}
+    controlled = getattr(m, "_compare_transfer_conditions", False)
+    nominal_temperatures, comparable = {}, set()
     for i, r in enumerate(recs):
         if not sat[i]:
-            groups.setdefault((r["paper"], _catkey(r["catalyst"])), []).append(r)
+            key = (r["paper"], _catkey(r["catalyst"]))
+            if controlled:
+                import a27
+                nominal_temperatures.setdefault(key, set()).add(round(float(r["T_K"])))
+                context = a27.transfer_context(m.REACTION, r)
+                if context is None:
+                    continue
+                key += (context,)
+            groups.setdefault(key, []).append(r)
     calls = 0
-    for (paper, cat), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+    for group, rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        paper, cat = group[:2]
         if calls >= MAX_SPREAD_CALLS:
             break
         Ts = {round(float(r["T_K"])) for r in rs}
         if len(Ts) < 2 or max(Ts) - min(Ts) < 30:
             continue
-        byT = {}
-        for r in rs[:16]:
+        by_plant = {}
+        limit = min(16, MAX_SPREAD_CALLS - calls) if controlled else 16
+        for r in rs[:limit]:
             calls += 1
             try:
                 # stability apart: the probe compares activity only (same catalyst, no cycle time)
-                cc = float(m.plant_cost(dict(r, t_cycle_h=None))["parts"].get("catalyst") or 0)
+                price = m.plant_cost(dict(r, t_cycle_h=None))
+                cc = float(price["parts"].get("catalyst") or 0)
             except Exception:  # noqa: BLE001
                 continue
             if cc > 0:
+                point = tuple((price.get("operating") or {}).get(k) for k in ("T_K", "P_bar", "per_pass_conversion")) if controlled else ()
+                byT = by_plant.setdefault(point, {})
                 byT.setdefault(round(float(r["T_K"])), []).append(math.log(cc))
         # one value per lab temperature (geometric mean): scatter at one temperature is data, not the transfer law
-        vals = [(math.exp(sum(v) / len(v)), T) for T, v in byT.items()]
-        if len(vals) >= 2:
+        for byT in by_plant.values():
+            if len(byT) < 2 or (controlled and max(byT) - min(byT) < 30):
+                continue
+            vals = [(math.exp(sum(v) / len(v)), T) for T, v in byT.items()]
+            if controlled:
+                comparable.add((paper, cat))
             hi, lo = max(vals), min(vals)
             if hi[0] / lo[0] > SPREAD_MAX:
                 spread.append(f"{paper} {rs[0]['catalyst']}: catalyst cost {lo[0]:.4g} (lab {lo[1]:.0f} K) to "
@@ -321,6 +340,10 @@ def transfer_failures(m, recs, ref):
                               "the catalyst on kinetics_fit.nearest_record(rec, T_plant)")
         if len(spread) >= 8:
             break
+    if controlled:
+        series = {k for k, ts in nominal_temperatures.items() if max(ts) - min(ts) >= 30}
+        m._temperature_transfer_coverage = dict(available_catalysts=len(series), compared_catalysts=len(comparable),
+                                               untested=[dict(paper=p, catalyst=c) for p, c in sorted(series - comparable)])
     return live, spread
 
 

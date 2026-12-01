@@ -9,6 +9,7 @@ import a22_metrics
 
 
 VERSION = "A27"
+DECISION_VERSION = "A27.1"
 LAB = ("T_K", "P_bar", "y_key", "y_cofeed")
 PLANT = ("plant_T_K", "plant_P_bar", "per_pass")
 MEASURE = {
@@ -77,6 +78,22 @@ def _space_velocity(row):
     return " ".join([*parts, str(row.get("sv_basis") or "unspecified basis")])
 
 
+def _mass_basis(row):
+    contact, basis = number(row.get("mass_contact_g_min_ml")), row.get("flow_volume_basis")
+    return (basis, float(f"{contact:.10g}")) if contact is not None and basis else ("", 0.0)
+
+
+def transfer_context(reaction, row):
+    """Controls for testing a temperature transfer independently of feed, contact and catalyst age."""
+    pressure, key, cofeed = (number(row.get(k)) for k in ("P_bar", "y_key", "y_cofeed"))
+    if cofeed is None and reaction.get("cofeed") in (None, "", "none"):
+        cofeed = 0.0
+    if not row.get("lab_pressure_reported") or None in (pressure, key, cofeed):
+        return None
+    return (float(f"{pressure:.4g}"), round(key, 8), round(cofeed, 8), _mass_basis(row),
+            _space_velocity(row), number(row.get("time_on_stream_h")))
+
+
 def _point(row):
     return {k: row.get(k) for k in ("paper", "idx", "catalyst", "page", "location", "r", "r_src", "X", "S", "cost")}
 
@@ -95,7 +112,37 @@ def _group_choice(rows):
     return lab, plant, rate
 
 
-def _property_test(m, lab, plant):
+def _equal_cost_target(property_name, plant, lab, substituted_cost, cost_at_point):
+    """Find one reproducible crossing strictly within the measured scalar range."""
+    from scipy.optimize import brentq
+
+    if property_name not in ("selectivity", "stability") or substituted_cost < lab["cost"]:
+        return None
+    field, = a22_metrics.GROUPS[property_name]
+    start, end = number(plant.get(field)), number(lab.get(field))
+    if start is None or end is None or start == end:
+        return None
+    lo, hi = sorted((start, end))
+    if lo <= 0 or (field == "S" and hi > 1):
+        return None
+    costs = {start: plant["cost"], end: substituted_cost}
+
+    def residual(value):
+        if value not in costs:
+            costs[value] = cost_at_point(dict(plant, **{field: value}))
+        return costs[value] - lab["cost"] if costs[value] is not None else math.nan
+
+    try:
+        value, result = brentq(residual, lo, hi, xtol=1e-9, maxiter=24, full_output=True, disp=False)
+        difference = residual(value)
+    except ValueError:  # An intermediate property value may be outside the plant model's domain.
+        return None
+    if not result.converged or not math.isfinite(difference) or abs(difference) > .01:
+        return None
+    return dict(field=field, value=value, bracket=[lo, hi], residual_usd_per_t=difference)
+
+
+def _property_test(m, lab, plant, *, crossover=False):
     """Equalise one recorded property in the cheaper option. Keep the model's realised plant point fixed."""
     from a25 import engineering_costed
 
@@ -114,6 +161,7 @@ def _property_test(m, lab, plant):
         return None
 
     model_fields = {"paper", "idx", "catalyst", "page", "location", "sv", "sv_basis", "time_on_stream_h",
+                    "mass_contact_g_min_ml", "flow_volume_basis", "extracted_pressure_bar", "total_pressure_evidence",
                     "lab_pressure_reported", "r_src"}
     model_fields.update(k for fields in a22_metrics.GROUPS.values() for k in fields)
     gap = lab["cost"] - plant["cost"]
@@ -137,10 +185,16 @@ def _property_test(m, lab, plant):
         trials.append(dict(property=group, cost_usd_per_t=c, increase_usd_per_t=c - plant["cost"],
                            remaining_gap_usd_per_t=lab["cost"] - c))
     best = max(trials, key=lambda t: t["increase_usd_per_t"], default=None)
-    return dict(result, status="evaluated", priority=best["property"] if best and best["increase_usd_per_t"] > 1e-9 else None)
+    if best and best["increase_usd_per_t"] > 1e-9:
+        result["priority"] = best["property"]
+        if crossover:
+            target = _equal_cost_target(best["property"], plant, lab, best["cost_usd_per_t"], cost_at_point)
+            if target:
+                result["equal_cost_target"] = target
+    return dict(result, status="evaluated")
 
 
-def matched_choices(m, rows):
+def matched_choices(m, rows, *, amendment=VERSION):
     """Compare productivity and plant cost within a paper and reported lab/realised plant settings."""
     groups, excluded = defaultdict(list), Counter()
     for row in rows:
@@ -155,7 +209,8 @@ def matched_choices(m, rows):
             excluded["missing_comparison_data"] += 1
             continue
         # Rounding removes only numerical solver noise, not experimental variation.
-        key = (row["paper"], *(round(v, 8) for v in axes), _space_velocity(row), number(row.get("time_on_stream_h")))
+        mass_basis = _mass_basis(row) if amendment >= DECISION_VERSION else ("", 0.0)
+        key = (row["paper"], *(round(v, 8) for v in axes), mass_basis, _space_velocity(row), number(row.get("time_on_stream_h")))
         groups[key].append(row)
     matched = {k: rs for k, rs in groups.items() if len({a22._catkey(r["catalyst"]) for r in rs}) >= 2}
     excluded["no_second_catalyst"] = sum(len(rs) for k, rs in groups.items() if k not in matched)
@@ -170,14 +225,19 @@ def matched_choices(m, rows):
                   groups_with_time_on_stream=sum(k[-1] is not None for k in matched),
                   papers=len({k[0] for k in matched}), switches=len(switches),
                   above_5pct=sum(gap / plant["cost"] > 0.05 + 1e-12 for gap, _, _, plant, _ in switches))
+    if amendment >= DECISION_VERSION:
+        result["groups_with_mass_contact"] = sum(bool(k[-3][0]) for k in matched)
+        result["total_pressure_reconciled"] = dict(Counter(r["paper"] for r in rows if r.get("total_pressure_evidence")))
     if switches:
         switches.sort(key=lambda s: (s[0], s[1][:-2], s[1][-2] or "", s[1][-1] if s[1][-1] is not None else -1))
         gap, key, lab, plant, rate = switches[(len(switches) - 1) // 2]
-        result["example"] = dict(selection="lower median switch by USD/t", paper=key[0],
-                                 conditions=dict(zip(LAB + PLANT + ("sv", "time_on_stream_h"), key[1:])),
+        conditions = dict(zip(LAB + PLANT, key[1:-3]), sv=key[-2], time_on_stream_h=key[-1])
+        if amendment >= DECISION_VERSION and key[-3][0]:
+            conditions.update(mass_contact_g_min_ml=key[-3][1], flow_volume_basis=key[-3][0])
+        result["example"] = dict(selection="lower median switch by USD/t", paper=key[0], conditions=conditions,
                                  lab_choice=_point(lab), plant_choice=_point(plant), lab_rate_record=_point(rate),
                                  gap_usd_per_t=gap, gap_pct=100 * gap / plant["cost"],
-                                 property_test=_property_test(m, lab, plant))
+                                 property_test=_property_test(m, lab, plant, crossover=amendment >= DECISION_VERSION))
     return result
 
 
@@ -196,6 +256,13 @@ def report_lines(result):
               f"and single-pass conversion. They also match space velocity and time on stream where reported "
               f"({result['groups_with_space_velocity']} and {result['groups_with_time_on_stream']} groups respectively). "
               "Near-equilibrium rates are lower bounds.", ""]
+    if "groups_with_mass_contact" in result and result["groups"]:
+        lines += [f"In {result['groups_with_mass_contact']}/{result['groups']} groups, the source also gives catalyst "
+                  "mass and total flow. These groups use the same catalyst mass per volumetric feed rate "
+                  "on the same gas volume basis.", ""]
+    if corrections := result.get("total_pressure_reconciled"):
+        lines += [f"For {sum(corrections.values())} costed records, the source methods identify the extracted pressure "
+                  "as a reactant partial pressure. The total pressure and supporting passage are recorded in costs.csv.", ""]
     ex = result.get("example")
     if not ex:
         return lines
@@ -218,6 +285,10 @@ def report_lines(result):
         lines += [f"Giving the plant choice the lab choice's {MEASURE[top['property']]} in the model changes its cost by "
                   f"{top['increase_usd_per_t']:+.2f} USD/t. Its remaining advantage is {top['remaining_gap_usd_per_t']:+.2f} "
                   f"USD/t. {experiment}", ""]
+        if target := probe.get("equal_cost_target"):
+            value = f"{100 * target['value']:.2f}%" if target["field"] == "S" else f"{target['value']:.2f} h"
+            lines += [f"With its other inputs fixed, {plant['catalyst']} matches the cost of {lab['catalyst']} "
+                      f"at {value} {measure} within the measured range.", ""]
     elif probe["status"] != "evaluated":
         lines += [f"The property comparison was unavailable because the {probe['status']}.", ""]
     else:

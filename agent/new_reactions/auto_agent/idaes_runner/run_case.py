@@ -14,6 +14,25 @@ from pathlib import Path
 import sys
 
 
+TEMPERATURE_BOUNDS_K = (298.15, 6000)
+
+
+def temperature_limit(spec):
+    """Identify a fixed state outside the property package used for this check."""
+    kind = spec['type']
+    if kind == 'Mixer':
+        states = [(f'inlet {i + 1}', s['T_in_K']) for i, s in enumerate(spec['inlets'])]
+    else:
+        states = [('inlet', spec['T_in_K'])]
+        if kind not in ('Compressor', 'PressureChanger', 'Separator'):
+            states.append(('outlet', spec.get('T_out_K', spec['T_in_K'])))
+    low, high = TEMPERATURE_BOUNDS_K
+    for location, value in states:
+        if value < low or value > high:
+            return f'{location} {value:g} K outside IDAES property range [{low:g}, {high:g}] K'
+    return None
+
+
 def solve_case(case):
     import math
     import pyomo.environ as pyo
@@ -124,7 +143,7 @@ def solve_case(case):
             components[s]=c
         cfg=dict(components=components,phases={'Vap':dict(type=VaporPhase,equation_of_state=Ideal)},
                  base_units=dict(time=units.s,length=units.m,mass=units.kg,amount=units.mol,temperature=units.K),
-                 state_definition=FTPx,state_bounds=dict(flow_mol=(1e-12,1000,1e9),temperature=(298.15,nominal,6000),pressure=(1,1e5,1e9)),
+                 state_definition=FTPx,state_bounds=dict(flow_mol=(1e-12,1000,1e9),temperature=(TEMPERATURE_BOUNDS_K[0],nominal,TEMPERATURE_BOUNDS_K[1]),pressure=(1,1e5,1e9)),
                  pressure_ref=(1e5,units.Pa),temperature_ref=(298.15,units.K))
         if flash:
             cfg['phases']['Liq']=dict(type=LiquidPhase,equation_of_state=Ideal)
@@ -148,13 +167,22 @@ def solve_case(case):
     if not solver.available(exception_flag=False): raise RuntimeError('ipopt unavailable: check IDAES_BIN/PATH')
     solver.options.update(dict(tol=1e-9,max_iter=1000))
     outputs=[]; by_name={}; m=pyo.ConcreteModel(); m.fs=FlowsheetBlock(dynamic=False)
-    for idx,spec in enumerate(case['units']):
+    def solve_unit(idx, spec):
         kind=spec['type']; name=spec.get('name',str(idx))
         if name in by_name: raise ValueError('duplicate name')
         feed=spec.get('feed')
         if spec.get('inlet_from'):
             upstream=by_name[spec['inlet_from']]; feed=upstream['outlet_kmol_per_t']
         if not feed: raise ValueError('explicit feed or prior inlet_from required')
+        feed_scale = None
+        if isolate and kind == 'StoichiometricReactor':
+            # Fixed extents and ideal-gas duties scale with throughput at fixed T/P.
+            # Solve per kmol of feed to condition the industrial-throughput Jacobian.
+            feed_scale = sum(feed.values())
+            if not math.isfinite(feed_scale) or feed_scale <= 0:
+                raise ValueError('invalid reactor feed flow')
+            feed = {s: n / feed_scale for s, n in feed.items()}
+            spec = dict(spec, extents_kmol_per_t=[x / feed_scale for x in spec['extents_kmol_per_t']])
         tin=spec['T_in_K']; pin=spec['P_in_bar']; tout=spec.get('T_out_K',tin); pout=spec.get('P_out_bar',pin)
         species=sorted(set(feed).union(*(set(r) for r in spec.get('nu_list',[]))))
         if kind=='Mixer': species=sorted(set().union(*(set(f['feed']) for f in spec['inlets'])))
@@ -227,8 +255,44 @@ def solve_case(case):
         if kind=='Separator': out['tail_kmol_per_t']=read_port(u.tail,species)['outlet_kmol_per_t']
         if hasattr(u,'work_mechanical'): out['power_GJ_per_t']=pyo.value(u.work_mechanical[0])/1e9
         if hasattr(u,'heat_duty'): out['heat_duty_GJ_per_t']=pyo.value(u.heat_duty[0])/1e9
-        outputs.append(out); by_name[name]=out
-    return dict(ok=True,solver_status='optimal',units=outputs,property_basis='NIST ideal gas; Raoult ideal liquid; 1 t/s synthetic basis')
+        if feed_scale is not None:
+            out['outlet_kmol_per_t'] = {s: n * feed_scale for s, n in out['outlet_kmol_per_t'].items()}
+            out['heat_duty_GJ_per_t'] *= feed_scale
+            out['normalised_feed_kmol_per_t'] = feed_scale
+        return out
+
+    isolate = case.get('isolate_unit_failures', False)
+    issues = []
+    if isolate:
+        names = [s.get('name', str(i)) for i, s in enumerate(case['units'])]
+        if len(names) != len(set(names)):
+            raise ValueError('duplicate unit name in IDAES case')
+    for idx, spec in enumerate(case['units']):
+        if isolate:
+            name = spec.get('name', str(idx))
+            try:
+                upstream = spec.get('inlet_from')
+                reason = (f'upstream outlet unavailable: {upstream}' if upstream and upstream not in by_name
+                          else temperature_limit(spec))
+                if reason:
+                    issues.append(dict(name=name, status='NOT_COVERED', reason=reason))
+                    continue
+                out = solve_unit(idx, spec)
+            except Exception as exc:
+                issues.append(dict(name=name, status='FAILED', reason=f'{type(exc).__name__}: {exc}'[:350]))
+                continue
+        else:
+            out = solve_unit(idx, spec)
+        outputs.append(out)
+        by_name[out['name']] = out
+    result = dict(ok=True, solver_status='optimal', units=outputs,
+                  property_basis='NIST ideal gas; Raoult ideal liquid; 1 t/s synthetic basis')
+    if isolate:
+        result.update(ok=bool(outputs), unit_issues=issues,
+                      solver_status='partial' if issues and outputs else 'optimal' if outputs else 'no_units_solved')
+        if not outputs:
+            result['error'] = 'no mapped unit solved in IDAES'
+    return result
 
 
 if __name__=='__main__':

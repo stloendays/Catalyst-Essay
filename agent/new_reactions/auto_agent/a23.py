@@ -120,6 +120,7 @@ def wrap_model(m, ws):
     m.plant_cost, m.reference = wrapped(m.plant_cost), wrapped(m.reference, reference=True)
     m._a25_accounting = fresh
     m._a27_research = version >= a27.VERSION
+    m._compare_transfer_conditions = version >= a27.DECISION_VERSION
     m._a23_wrapped = True
     m._capex_fixed = True
     return m

@@ -223,7 +223,7 @@ def reference_case(model_module_or_reference_out, flowsheet=None, basis=None):
     return dict(units=units),originals,skipped
 
 
-def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
+def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None, *, isolate_unit_failures=False):
     """T1 ideal-gas reference check; >5% WARNING, no scoring or model mutation. A15: inlet states the agent did not
     write are derived from the flowsheet streams (infer_inlets); a unit IDAES cannot solve is reported in 'failed' and
     the other units are solved without it (units are independent snapshots), instead of failing the whole check."""
@@ -233,19 +233,30 @@ def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
         return dict(ok=False, error='No units have complete IDAES states', skipped=skipped, comparisons=[], unit_coverage=coverage)
     failed=[]
     result={}
-    for _ in range(len(case['units'])):
-        result=run(case)
-        if result.get('ok'): break
-        err=str(result.get('error',''))
-        tail=err.split('Error: ',1)[-1]
-        bad=next((u['name'] for u in case['units'] if tail.startswith(u['name']+':')), None)
-        if bad is None: return dict(result,skipped=skipped,failed=failed,comparisons=[])
-        failed.append(dict(name=bad,reason=err[-300:]))
-        coverage[bad] = dict(status="FAILED", reason=err[-300:])
-        case=dict(case,units=[u for u in case['units'] if u['name']!=bad])
-        if not case['units']:
-            return dict(ok=False, error='every mapped unit failed in IDAES', skipped=skipped, failed=failed,
-                        comparisons=[], unit_coverage=coverage)
+    if isolate_unit_failures:
+        result = run(dict(case, isolate_unit_failures=True))
+        for issue in result.get('unit_issues', []):
+            name, status, reason = (issue[k] for k in ('name', 'status', 'reason'))
+            coverage[name] = dict(status=status, reason=reason)
+            (failed if status == 'FAILED' else skipped).append(dict(name=name, reason=reason))
+        if not result.get('ok'):
+            for spec in case['units']:
+                coverage.setdefault(spec['name'], dict(status='NOT_COVERED', reason=result['error']))
+            return dict(result, skipped=skipped, failed=failed, comparisons=[], unit_coverage=coverage)
+    else:
+        for _ in range(len(case['units'])):
+            result=run(case)
+            if result.get('ok'): break
+            err=str(result.get('error',''))
+            tail=err.split('Error: ',1)[-1]
+            bad=next((u['name'] for u in case['units'] if tail.startswith(u['name']+':')), None)
+            if bad is None: return dict(result,skipped=skipped,failed=failed,comparisons=[])
+            failed.append(dict(name=bad,reason=err[-300:]))
+            coverage[bad] = dict(status="FAILED", reason=err[-300:])
+            case=dict(case,units=[u for u in case['units'] if u['name']!=bad])
+            if not case['units']:
+                return dict(ok=False, error='every mapped unit failed in IDAES', skipped=skipped, failed=failed,
+                            comparisons=[], unit_coverage=coverage)
     if not result.get('ok'): return dict(result,skipped=skipped,failed=failed,comparisons=[])
     rows=[]
     specs = {u["name"]: u for u in case["units"]}
@@ -295,6 +306,8 @@ def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None):
         coverage[name] = dict(status=("WARNING" if any(r["status"] == "WARNING" for r in checked)
                                      else "PASS" if checked else "NOT_COVERED"),
                               fields=[r["field"] for r in checked], model=spec["type"])
+        if 'normalised_feed_kmol_per_t' in solved:
+            coverage[name]['normalised_feed_kmol_per_t'] = solved['normalised_feed_kmol_per_t']
     return dict(ok=True,comparisons=rows,skipped=skipped,failed=failed,solver_status=result['solver_status'],
                 unit_coverage=coverage,
                 inferred_inlets={u['name']:u['inferred_from'] for u in case['units'] if 'inferred_from' in u},

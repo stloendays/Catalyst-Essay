@@ -82,7 +82,7 @@ import a27
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = a27.VERSION       # stamp for new builds; earlier amendments are read from their workspaces
+FEEDBACK_AMENDMENT = a27.DECISION_VERSION  # stamp for new builds; earlier amendments come from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -458,8 +458,20 @@ class BuildMixin:
                 return json.loads((self.ws/name).read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 return None
-        result = idaes_adapter.idaes_check(self._load_model(), _json('flowsheet.json'), _json('basis.json'))
+        isolate = getattr(self, "amendment", "") >= a27.DECISION_VERSION
+        result = idaes_adapter.idaes_check(self._load_model(), _json('flowsheet.json'), _json('basis.json'),
+                                          isolate_unit_failures=isolate)
         (self.ws/'idaes_check.json').write_text(json.dumps(result,indent=1),encoding='utf-8')
+        if isolate:
+            coverage = result.get("unit_coverage", {})
+            counts = {}
+            for unit in coverage.values():
+                counts[unit["status"]] = counts.get(unit["status"], 0) + 1
+            comparisons = result.get("comparisons", [])
+            worst = max(comparisons, key=lambda row: row["relative_difference"], default=None)
+            return json.dumps(dict(ok=result["ok"], status=result.get("status"), error=result.get("error"),
+                                   units=counts, fields_compared=len(comparisons), largest_difference=worst,
+                                   failed=result.get("failed", []), details="idaes_check.json"), separators=(',', ':'))
         return json.dumps(result,separators=(',', ':'))
 
     def b_describe_module(self, module_id):
@@ -684,6 +696,8 @@ class BuildMixin:
             cfg["corrections"] = a19_tools.corrections_map(self.ws)      # A19: literature corrections
         if getattr(self, "amendment", "") >= a27.VERSION:
             cfg["comparison_context"] = True
+        if getattr(self, "amendment", "") >= a27.DECISION_VERSION:
+            cfg["refine_conditions"] = True
         return cfg
 
     def b_estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation):
@@ -791,6 +805,9 @@ class BuildMixin:
                 if "lab_pressure_reported" in r:
                     recs[-1].update(lab_pressure_reported=r["lab_pressure_reported"], sv=r["sv"], sv_basis=r["sv_basis"],
                                     time_on_stream_h=r["time_on_stream_h"], r_src=r["r_src"])
+                if "mass_contact_g_min_ml" in r:
+                    for field in ("mass_contact_g_min_ml", "flow_volume_basis", "extracted_pressure_bar", "total_pressure_evidence"):
+                        recs[-1][field] = r[field]
         return recs
 
     def b_check_model(self):
@@ -851,6 +868,11 @@ class BuildMixin:
         "unitops_equipment.py"))
 
     def _check_inputs_key(self, fp):
+        if getattr(self, "amendment", "") >= a27.DECISION_VERSION:
+            return fp
+        return self._check_dependencies(fp)
+
+    def _check_dependencies(self, fp):
         """What a check_model result depends on beyond _fingerprint: the logged estimates and database values the source
         check reads (estimates.json), record corrections and the selectivity basis (correct_record, declare_selectivity),
         any other agent file the model may load (helper .py, data .json/.csv), the extracted records, the record card of
@@ -859,12 +881,19 @@ class BuildMixin:
         failure although the input had been fixed."""
         h = hashlib.sha256(fp.encode())
         if a25.enabled(self):
+            card = getattr(self, "card", None)
+            refine = getattr(self, "amendment", "") >= a27.DECISION_VERSION
+            if refine:
+                h.update(self.amendment.encode())
             es = self.ws / "estimates.json"
             if es.is_file():
                 h.update(a21.canonical_bytes(es.name, es.read_bytes()))
             for p in sorted((self.ws / "extracted").glob("*.json")):
                 h.update(p.name.encode())
                 h.update(hashlib.sha256(a21.canonical_bytes(p.name, p.read_bytes())).digest())
+                if refine and card:
+                    context = chain.total_pressure_evidence(self.ws / "ocr" / (p.stem + ".md"), card[0])
+                    h.update(json.dumps(context, sort_keys=True).encode())
             h.update(json.dumps(getattr(self, "card", None), sort_keys=True, default=str).encode())
             h.update(str(getattr(self, "flowsheet_sha256", None)).encode())
             return h.hexdigest()
@@ -923,6 +952,9 @@ class BuildMixin:
             key["lowest_costed_record"] = key.pop("cheapest")
             key["matched_productivity_switches"] = [decision["switches"], decision["groups"]]
             key["decision_details"] = "report.md / analysis.json: matched_choices"
+            if getattr(self, "amendment", "") >= a27.DECISION_VERSION:
+                key["answer_basis"] = (f"Use {decision['switches']}/{decision['groups']} matched groups for the productivity "
+                                       "choice. The separate overall rank correlation describes all catalyst entries.")
         failed = next((s.split(":", 1)[0] for s in log if ": FAILED: " in s), None)
         nxt = (f"fix the failure of {failed} shown in steps (later steps were not run), then call it again" if failed else
                "resolve the open debt items (resolve_debt)" if key["open_debt"] else
@@ -1101,6 +1133,8 @@ class BuildMixin:
                 res["exception_location"] = first_exc
             res.update(self._review("check_model", res.get("failures", {})))
         res["input_fingerprint"] = self._fingerprint()
+        if getattr(m, "_temperature_transfer_coverage", None) is not None:
+            res["temperature_transfer_coverage"] = m._temperature_transfer_coverage
         if self.build_version >= "V3.3.1":
             write_ledgers(self.ws, ref)
         if a23_on(self) and ref is not None and ref.get("accounting"):   # A23: the harness equipment list and accounting
@@ -1205,7 +1239,7 @@ class BuildMixin:
             s["a22_ranking"] = a22.ranking(m, df, ref)
             if modern:
                 s["cheapest"]["lab_equilibrium_status"] = best.lab_equilibrium_status
-                s["matched_choices"] = a27.matched_choices(m, rows)
+                s["matched_choices"] = a27.matched_choices(m, rows, amendment=self.amendment)
             try:                               # A22: three defined cost metrics, catalyst table, report figures
                 import a22_metrics
                 mt, table = a22_metrics.analyse(m, df, ref, recs, s["a22_ranking"])
@@ -1260,6 +1294,11 @@ class BuildMixin:
 
     def _fingerprint(self):
         if a25.enabled(self):
+            if getattr(self, "amendment", "") >= a27.DECISION_VERSION:
+                # Rendering either chart writes its metadata after analysis. Neither file is a model input.
+                chart_metadata = {"fig_cost_breakdown.tweak_keys.json", "fig_ranking.tweak_keys.json"}
+                fp = a25.fingerprint(self.ws, self.HARNESS_FILES | chart_metadata)
+                return self._check_dependencies(fp)
             return a25.fingerprint(self.ws, self.HARNESS_FILES)
         h = hashlib.sha256()
         canon = a21_on(self)                   # A21: formatting-only changes keep the checks current

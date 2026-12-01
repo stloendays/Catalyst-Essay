@@ -158,6 +158,57 @@ def comparison_age_hours(value):
     return None
 
 
+def comparison_mass_contact(mass, flow):
+    """Catalyst mass / total volumetric feed, retaining the reported gas volume reference."""
+    if not mass or not flow or any(d.get("qualifier") in ("<", ">") for d in (mass, flow)):
+        return None, None
+    grams = {"mg": .001, "g": 1., "kg": 1000.}.get((mass.get("unit") or "").strip().lower())
+    m, q = nz.num(mass), nz.num(flow)
+    if grams is None or m is None or q is None or not (0 < m < math.inf and 0 < q < math.inf):
+        return None, None
+    unit = (flow.get("unit") or "").lower().replace("−", "-").replace("⁻¹", "-1").replace("³", "3")
+    unit = re.sub(r"[\s·^()]", "", unit)
+    if unit == "sccm":
+        return m * grams / q, "standard"
+    basis = "reported"
+    for tag, label in (("stp", "STP"), ("ntp", "NTP")):
+        if tag in unit:
+            basis, unit = label, unit.replace(tag, "")
+    if unit.startswith(("nml", "nl")):
+        basis, unit = "normal", unit[1:]
+    match = re.fullmatch(r"(ml|l|cm3|cc)(?:/(min|h|s)|(min|h|s)-1)", unit)
+    if not match:
+        return None, None
+    volume, slash_time, inverse_time = match.groups()
+    ml_min = q * (1000 if volume == "l" else 1) * {"min": 1, "s": 60, "h": 1/60}[slash_time or inverse_time]
+    return m * grams / ml_min, basis
+
+
+def total_pressure_evidence(path, key):
+    """Index explicit feed fraction and total pressure stated together in a source sentence."""
+    if not path.is_file() or not key:
+        return {}
+    text = path.read_text(encoding="utf-8").translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
+    pattern = (r"(?<![\d.])(?P<pct>\d+(?:\.\d+)?)\s*(?:(?:vol|mol)\.?\s*)?%\s*" + re.escape(key)
+               + r"\b[^.!?\n]{0,160}?\btotal pressure\s+(?:(?:was|is|of|maintained|held|kept|fixed|at|set|constant|the)\s+){0,6}"
+                 r"(?:(?:atmospheric|ambient) pressure|(?P<p>\d+(?:\.\d+)?)\s*(?P<unit>MPa|kPa|bar|atm|Pa)\b)")
+    results = {}
+    for match in re.finditer(pattern, text, re.IGNORECASE):
+        fraction = float(match["pct"]) / 100
+        total = nz.pres_bar(dict(value=float(match["p"]), unit=match["unit"])) if match["p"] else 1.01325
+        if 0 < fraction < 1 and total > 0:
+            results.setdefault(round(fraction, 8), {})[total] = match.group()
+    return {y: next(iter(items.items())) for y, items in results.items() if len(items) == 1}
+
+
+def resolve_lab_pressure(printed_bar, y_key, evidence):
+    known = evidence.get(round(y_key, 8)) if y_key is not None else None
+    if known and printed_bar and not math.isclose(printed_bar, known[0], rel_tol=.02):
+        if math.isclose(printed_bar, y_key * known[0], rel_tol=.02):
+            return known
+    return printed_bar, None
+
+
 def normalise(ws, cfg):
     key, product = cfg["stoich"]["key"], cfg["stoich"]["product"]
     nz.MW.update({s: v["MW"] for s, v in cfg["species"].items()})
@@ -166,6 +217,7 @@ def normalise(ws, cfg):
     fixes = cfg.get("corrections")                     # A19: literature corrections {(paper, idx): [correction]}
     for f in sorted((Path(ws) / "extracted").glob("*.json")):
         d = json.loads(f.read_text(encoding="utf-8"))
+        evidence = total_pressure_evidence(Path(ws) / "ocr" / (f.stem + ".md"), key) if cfg.get("refine_conditions") else {}
         for i, x in enumerate(d.get("records", [])):
             done = []
             if fixes and (f.stem, i) in fixes:
@@ -191,6 +243,11 @@ def normalise(ws, cfg):
             ff = nz.feed_flows(x["feed_composition"])
             if not y and ff.get(key) and len(ff) > 1:
                 y = ff[key] / sum(ff.values())
+            pressure_note = None
+            if evidence and "pressure" not in done:
+                confirmed, pressure_note = resolve_lab_pressure(reported_pressure, y, evidence)
+                if pressure_note:
+                    P = confirmed
             ratio = nz.num(x["cofeed_ratio"])
             y_co = (ratio * y) if (ratio is not None and y) else (nz.feed_fraction(x["feed_composition"], cofeed) if cofeed else None)
             r = nz.rate_kg_per_kg_h(x["product_rate"], x["product_rate_basis"], product, metal_wt) or None
@@ -236,6 +293,10 @@ def normalise(ws, cfg):
             if cfg.get("comparison_context"):
                 rows[-1].update(lab_pressure_reported=bool(reported_pressure and reported_pressure > 0),
                                 sv_basis=x.get("space_velocity_basis"), time_on_stream_h=comparison_age_hours(x.get("time_on_stream")))
+            if cfg.get("refine_conditions"):
+                contact, volume_basis = comparison_mass_contact(x.get("catalyst_mass"), x.get("total_flow"))
+                rows[-1].update(mass_contact_g_min_ml=contact, flow_volume_basis=volume_basis,
+                                extracted_pressure_bar=reported_pressure, total_pressure_evidence=pressure_note)
     with open(Path(ws) / "records.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, list(rows[0]))
         w.writeheader()
