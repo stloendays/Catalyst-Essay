@@ -19,7 +19,8 @@ import os
 import sys
 from pathlib import Path
 
-POOL_DIR = Path(os.environ.get("PAPER_LIBRARY", r"D:\agent_runs\_paper_library")) / "pools"
+POOL_DIR = Path(os.environ.get("PAPER_POOL_DIR") or
+                (Path(os.environ.get("PAPER_LIBRARY", r"D:\agent_runs\_paper_library")) / "pools"))
 FIELDS = ["doi", "year", "title", "venue", "cites", "has_pdf", "abstract", "screened", "include", "confidence", "reason"]
 
 
