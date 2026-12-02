@@ -120,6 +120,7 @@ import feedback  # noqa: E402
 import a18_state  # noqa: E402
 import a19  # noqa: E402
 import a25  # noqa: E402
+import development_gate  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 NUS_FETCH_TIMEOUT_S = 900
 
@@ -134,6 +135,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         self.max_usd = max_usd if max_usd is not None else (MAX_USD_PER_BUILD if build else None)
         self.build = build
         self.ws = (AGENT_ROOT / name) if build else (HERE / "runs" / name)   # build runs live outside the repository
+        if build in development_gate.BLIND:
+            from build_mode import FEEDBACK_AMENDMENT
+            development_gate.require(AGENT_ROOT, FEEDBACK_AMENDMENT, development_gate.harness_digest())
         for d in ("pdf", "ocr", "extracted", "scripts"):
             (self.ws / d).mkdir(parents=True, exist_ok=True)
         self.reaction, self.model, self.max_turns = reaction, model, max_turns
@@ -623,6 +627,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         summary = None
         budget_stop = budget_warned = a18_stop = False
         fresh = self.build and a25.enabled(self)
+        guided = fresh and self.amendment >= development_gate.VERSION
         last_impact = ""
         masked_items = set()
         for turn in range(self.max_turns):
@@ -646,7 +651,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             if self.build:
                 compact_history(items, keep_last=KEEP_FULL_TURNS, batch=10 if fresh else MASK_BATCH,
                                 compacted=masked_items if fresh else None)
-            if turn == self.max_turns - 8:
+            if guided and self.max_turns - turn in (40, 8):
+                remaining = self.max_turns - turn
+                items.append({"role": "user", "content": f"{remaining} turns remain. " + completion_guidance(self, finish_errors(self))})
+            elif turn == self.max_turns - 8:
                 items.append({"role": "user", "content": ("Eight tool turns left: complete current checks, call fill_report "
                                                          "for any empty fields, and finish." if fresh else
                                                          "Eight tool turns left: write report.md now and finish.")})
@@ -742,6 +750,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     allowed = set(allowed) | {"list_modules", "describe_module", "query_knowledge"}
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
+                    if guided:
+                        allowed |= {"request_critique", "idaes_check"}
                 if self.build and getattr(self, "closeout", None):
                     write_only, _ = a19.closeout_write_only(self)
                     if write_only:
@@ -760,6 +770,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     out_s = __import__("a22_impact").literature_saturated(self.ws)     # A22: literature depth by impact
                 elif c.name == "finish" and self.build and (blockers := finish_errors(self)):
                     out_s = "NOT FINISHED: " + json.dumps(blockers)
+                    if guided:
+                        out_s = completion_guidance(self, blockers)
                 elif c.name == "finish" and self.full and not self.lean and not self.build and critic_rounds < 2:
                     critic_rounds += 1
                     res = sg.critique(self, critic_rounds)
@@ -860,7 +872,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         if not getattr(self, "stop_reason", None):
             self.stop_reason = ("agent called finish" if summary is not None else "budget limit" if budget_stop else "turn limit")
         status = "finished" if (summary is not None or a18_stop) else "budget limit" if budget_stop else "turn limit"
-        if fresh and a18_stop and (a19.finish_blockers(self) or a19.empty_fields(self.ws)):
+        if fresh and (a18_stop or (guided and summary is not None)) and (a19.finish_blockers(self) or a19.empty_fields(self.ws)):
             status = "close-out incomplete"
         self.write_ledger(status)
         if self.lean and getattr(self, "analysis", None):
@@ -962,6 +974,20 @@ def seal_restore(ws, snap):
     return ("\n[reverted] " + ", ".join(changed) + " are written only by the fixed tools (check_model, assess_assumptions, "
             "resolve_debt, request_critique/respond_critique, run_sensitivity, run_analysis, check_atomic, run_three_optima); "
             "your change to them was undone. Call the tool instead.")
+
+
+def completion_guidance(h, blockers):
+    if not blockers:
+        return "All finish checks pass. Call finish."
+    steps = []
+    if not a25.model_checkpoint(h):
+        steps.append("pass check_model on current inputs before validating model nodes")
+    if any(b in blockers for b in ("missing evidence_debt.json", "missing critique.json", "request_critique required")):
+        steps.append("set_stage feedback; check_model there runs the analysis and debt chain; request_critique and answer open issues")
+    if any(b.startswith("mandatory workflow node") for b in blockers):
+        steps.append("compare workflow node validation_policy with artifacts, then revise_workflow for evidenced nodes in dependency order")
+    return ("NOT FINISHED. " + ". ".join(steps) + "\nCurrent blockers: " + json.dumps(blockers[:14], ensure_ascii=False)
+            + (f" (+{len(blockers)-14} more; recheck after fixes)" if len(blockers) > 14 else ""))
 
 
 def finish_errors(h):

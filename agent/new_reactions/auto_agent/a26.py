@@ -133,7 +133,7 @@ def feed_routes(physics, flowsheet, feeds):
     return results
 
 
-def heat_supply(physics, reaction, suppressed):
+def heat_supply(physics, reaction, suppressed, named_reactor=True):
     """Check which thermal services feed the reactor and whether a chiller has enough shaft work."""
     sources = physics.get("thermal_service_owners", {})
     units = {u["name"]: u for u in physics["units"]}
@@ -161,8 +161,16 @@ def heat_supply(physics, reaction, suppressed):
                 raise ValueError(f"{owner}: reactor heat must come from fuel, electricity or a declared recovery field")
             supplied += duty
     q = (reaction or {}).get("heat_GJ_per_t", 0)
+    if named_reactor and q > 0 and main not in units:
+        raise ValueError(f"set physics.reactor.name to the process reactor in physics.units "
+                         f"(reactor candidates: {ordered_reactors}); use that same name in "
+                         "physics.thermal_service_owners[service_id].sink")
     if q > 0 and supplied < .9 * q:
-        raise ValueError(f"{main or 'reactor'} needs {q:.5g} GJ/t net heat; only {supplied:.5g} is assigned by thermal service sink")
+        if not named_reactor:
+            raise ValueError(f"{main or 'reactor'} needs {q:.5g} GJ/t net heat; only {supplied:.5g} is assigned by thermal service sink")
+        raise ValueError(f"{main} needs {q:.5g} GJ/t net heat; only {supplied:.5g} is assigned by thermal service sink. "
+                         f"Check physics.thermal_service_owners[service_id]: sink={main!r}, unit=heat source unit, "
+                         "field=heat_duty_GJ_per_t or recovered_heat_GJ_per_t, and a matching energy source.")
     for name, u in units.items():
         if u.get("cooling_medium") != "refrigeration" or (name, "cooling_duty_GJ_per_t") in suppressed:
             continue
@@ -180,13 +188,13 @@ def heat_supply(physics, reaction, suppressed):
     return supplied
 
 
-def apply(result, suppressed, physics, flowsheet, feeds):
+def apply(result, suppressed, physics, flowsheet, feeds, named_reactor=True):
     failures = result["failures"]
     for label, name, check in (
         ("fuel material routing", "fuel_sources_checked",
          lambda: fuel_source_balance(physics, flowsheet, result.get("fuel") or {"used_GJ_per_t": {}})),
         ("thermal routing", "reactor_supplied_GJ_per_t",
-         lambda: heat_supply(physics, result.get("reaction"), suppressed)),
+         lambda: heat_supply(physics, result.get("reaction"), suppressed, named_reactor)),
         ("feed pressure routing", "fresh_feed_routes", lambda: feed_routes(physics, flowsheet, feeds)),
     ):
         try:

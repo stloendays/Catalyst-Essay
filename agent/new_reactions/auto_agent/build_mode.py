@@ -79,10 +79,11 @@ import a20
 import a21
 import a25
 import a27
+import development_gate
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = a27.ACCOUNT_VERSION  # stamp for new builds; earlier amendments come from their workspaces
+FEEDBACK_AMENDMENT = development_gate.VERSION  # earlier amendments come from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -353,7 +354,15 @@ class BuildMixin:
         vp = self.ws / "build_version.json"
         if not vp.exists():
             version = "V2-flowsheet-physics" if (self.ws / "model.py").exists() else BUILD_MODE_VERSION
-            vp.write_text(json.dumps({"version": version, "amendment": FEEDBACK_AMENDMENT}), encoding="utf-8")
+            stamp = dict(version=version, amendment=FEEDBACK_AMENDMENT, reaction_key=rxn,
+                         atomic=getattr(self, "atomic", False), harness_sha256=development_gate.harness_digest(),
+                         prospective=not any((self.ws / n).exists() for n in ("ledger.json", "trace.jsonl", "model.py")))
+            vp.write_text(json.dumps(stamp), encoding="utf-8")
+        elif rxn in development_gate.DEVELOPMENT:
+            stamp = development_gate.read(vp)
+            if stamp.get("prospective") is True:
+                stamp["prospective"] = False  # restarting an existing workspace is a development replay
+                vp.write_text(json.dumps(stamp), encoding="utf-8")
         self.build_version = json.loads(vp.read_text(encoding="utf-8"))["version"]
         self.amendment = json.loads(vp.read_text(encoding="utf-8")).get("amendment", "")
         if self.build_version.startswith("V3") and (HERE / "prices.json").exists():
@@ -393,6 +402,8 @@ class BuildMixin:
         self.stage_t0, self.stage_tok0 = now, dict(self.tok)
 
     def b_set_stage(self, stage, note):
+        if stage not in STAGES:
+            raise ValueError(f"unknown stage {stage!r}; choose from {STAGES}")
         if stage != self.stage:
             self._close_stage()
             self.stage = stage
@@ -819,11 +830,16 @@ class BuildMixin:
         fp_now = self._fingerprint()
         key = self._check_inputs_key(fp_now)
         stored_key = prev.get("check_inputs_key") if fresh else getattr(self, "_checked_key", None)
+        feedback_step = ("Current model passes. Enter feedback with set_stage, then call check_model there "
+                         "to reuse this check and run pending analysis, sensitivity and debt assessment.")
+        guide_feedback = (getattr(self, "amendment", "") >= development_gate.VERSION and not self._chain_due()
+                          and not getattr(self, "closeout", None) and not getattr(self, "_deterministic_closeout", False))
         if prev.get("input_fingerprint") == fp_now and stored_key == key:
             if fresh and prev.get("passed") and self._chain_due():
                 return json.dumps(dict(unchanged=True, passed=True, chained=self._chain()), default=str)
             return json.dumps(dict(unchanged=True, passed=prev.get("passed"), failures=prev.get("failures", {}),
-                                   note="inputs unchanged since the last check_model (formatting ignored); stored result"),
+                                   note=feedback_step if guide_feedback and prev.get("passed") else
+                                   "inputs unchanged since the last check_model (formatting ignored); stored result"),
                               default=str)
         mod = sys.modules.get(type(self).__module__)
         deadline, limit = getattr(mod, "run_with_deadline", None), getattr(mod, "TOOL_TIMEOUT_S", None)
@@ -848,6 +864,8 @@ class BuildMixin:
             # chain results first, failure text bounded, so the runner's output cut never removes next_action
             out = json.dumps(dict(chained=chained, **slim_for_agent(res, limit=AGENT_OUTPUT_LIMIT - len(
                 json.dumps(chained, default=str)) - 40)), default=str)
+        elif res.get("passed") and guide_feedback:
+            out = json.dumps(dict(next_action=feedback_step, **res), default=str)
         # set only once the whole call finished: a deadline inside the chain leaves the next call free to run again
         if not fresh:
             self._checked_key = key
@@ -1101,7 +1119,8 @@ class BuildMixin:
                 for k, v in a22.check(self, m, ref, recs).items():
                     fails.setdefault(k, []).extend(v)
             except Exception as e:  # noqa: BLE001
-                fails.setdefault("a22", []).append(f"A22 checks could not run: {type(e).__name__}: {str(e)[:200]}")
+                where = feedback.locate(e, self.ws) if getattr(self, "amendment", "") >= development_gate.VERSION else ""
+                fails.setdefault("a22", []).append(f"A22 checks could not run: {type(e).__name__}: {str(e)[:200]}" + ("\n" + where if where else ""))
         if a23_on(self) and ref is not None:   # A23: library patches, equipment closures and unit-operation trace
             import a23
             try:
