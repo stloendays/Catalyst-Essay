@@ -10,6 +10,20 @@ import a22_metrics
 
 VERSION = "A27"
 DECISION_VERSION = "A27.1"
+ACCOUNT_VERSION = "A27.2"
+
+
+def cost_bridge(lab, plant):
+    """Explain a matched cost difference using the two actual plant accounts."""
+    keys = {k for k in lab.keys() | plant.keys() if k.startswith("part_")}
+    accounts = []
+    for row in (lab, plant):
+        parts = {k: number(row.get(k)) for k in keys}
+        if not parts or None in parts.values() or abs(sum(parts.values()) - row["cost"]) > .01:
+            return {"status": "incomplete accounts"}
+        accounts.append(parts)
+    return {"status": "reconciled", "delta_usd_per_t": {
+        k[5:]: accounts[0][k] - accounts[1][k] for k in sorted(keys)}}
 LAB = ("T_K", "P_bar", "y_key", "y_cofeed")
 PLANT = ("plant_T_K", "plant_P_bar", "per_pass")
 MEASURE = {
@@ -238,6 +252,8 @@ def matched_choices(m, rows, *, amendment=VERSION):
                                  lab_choice=_point(lab), plant_choice=_point(plant), lab_rate_record=_point(rate),
                                  gap_usd_per_t=gap, gap_pct=100 * gap / plant["cost"],
                                  property_test=_property_test(m, lab, plant, crossover=amendment >= DECISION_VERSION))
+        if amendment >= ACCOUNT_VERSION:
+            result["example"]["cost_bridge"] = cost_bridge(lab, plant)
     return result
 
 
@@ -274,6 +290,13 @@ def report_lines(result):
               f"{plant['cost']:.2f} USD/t. The modelled premium is {ex['gap_usd_per_t']:.2f} USD/t ({ex['gap_pct']:.2f}%).",
               "", f"Lab conditions were {cond['T_K']:g} K and {cond['P_bar']:g} bar. The model used "
               f"{cond['plant_T_K']:g} K and {cond['plant_P_bar']:g} bar at {cond['per_pass']:.4g} single-pass conversion.", ""]
+    bridge = ex.get("cost_bridge", {})
+    if bridge.get("status") == "reconciled":
+        parts = sorted(bridge["delta_usd_per_t"].items(), key=lambda item: -abs(item[1]))
+        lines += ["Cost of the productivity leader minus the plant choice (USD/t): " +
+                  ", ".join(f"{k} {v:+.2f}" for k, v in parts) + ".", ""]
+    elif bridge:
+        lines += ["The component accounts did not reconcile to both endpoint costs within 0.01 USD/t.", ""]
     probe = ex["property_test"]
     if probe["priority"]:
         top = next(t for t in probe["trials"] if t["property"] == probe["priority"])

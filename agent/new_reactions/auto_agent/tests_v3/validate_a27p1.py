@@ -22,6 +22,13 @@ def measurement(value, unit):
 
 
 class Decisions(unittest.TestCase):
+    def test_cost_bridge_requires_both_endpoints_to_close(self):
+        lab = dict(cost=100, part_feed=80, part_catalyst=20)
+        plant = dict(cost=90, part_feed=65, part_catalyst=25)
+        self.assertEqual(a27.cost_bridge(lab, plant)["delta_usd_per_t"], {"feed":15, "catalyst":-5})
+        self.assertEqual(a27.cost_bridge(dict(lab, cost=101), dict(plant, cost=91))["status"], "incomplete accounts")
+        self.assertEqual(a27.cost_bridge(lab, {"cost":90, "part_feed":90})["status"], "incomplete accounts")
+
     def test_temperature_series_requires_matching_controls(self):
         wrong = _model(lambda r, tp: r["r"] * math.exp(-150e3 / R * (1 / tp - 1 / r["T_K"])))
         wrong._a27_research = wrong._compare_transfer_conditions = True

@@ -49,6 +49,8 @@ def replay(source, scratch, *, amendment=a27.VERSION):
                        components=json.loads(record["elements"]), sv=record["sv"], sv_basis=raw.get("space_velocity_basis"),
                        time_on_stream_h=build_mode.chain.comparison_age_hours(raw.get("time_on_stream")), r_src=record["r_src"],
                        lab_pressure_reported=bool(reported and reported > 0))
+            if amendment >= a27.ACCOUNT_VERSION:
+                row.update({k: a27.number(v) for k, v in value.items() if k.startswith("part_")})
             original_saturated += a22.saturated(model, row)
             if amendment >= a27.DECISION_VERSION:
                 contact, volume_basis = build_mode.chain.comparison_mass_contact(raw.get("catalyst_mass"), raw.get("total_flow"))
@@ -57,12 +59,14 @@ def replay(source, scratch, *, amendment=a27.VERSION):
                 total, note = build_mode.chain.resolve_lab_pressure(reported, row["y_key"], {} if explicit_fix else contexts[paper])
                 row.update(extracted_pressure_bar=reported, total_pressure_evidence=note)
                 if note:
-                    plant_fields = {k: v for k, v in row.items() if k not in (*a27.PLANT, "cost")}
+                    plant_fields = {k: v for k, v in row.items() if k not in (*a27.PLANT, "cost") and not k.startswith("part_")}
                     before = a25.engineering_costed(model.plant_cost(plant_fields))["cost_usd_per_t"]
                     if abs(before - row["cost"]) > .01:
                         raise ValueError(f"{paper} record {idx}: archived cost did not reproduce ({before} vs {row['cost']})")
                     priced = a25.engineering_costed(model.plant_cost(dict(plant_fields, P_bar=total)))
                     op = priced["operating"]
+                    if amendment >= a27.ACCOUNT_VERSION:
+                        row.update({"part_" + k: v for k, v in priced["parts"].items()})
                     row.update(P_bar=total, cost=priced["cost_usd_per_t"], plant_T_K=op["T_K"], plant_P_bar=op["P_bar"],
                                per_pass=op["per_pass_conversion"])
                     repriced.append(dict(paper=paper, idx=idx, old_P_bar=reported, total_P_bar=total, evidence=note,
@@ -79,7 +83,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workspaces", type=Path, nargs="+")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--amendment", choices=(a27.VERSION, a27.DECISION_VERSION), default=a27.VERSION)
+    parser.add_argument("--amendment", choices=(a27.VERSION, a27.DECISION_VERSION, a27.ACCOUNT_VERSION), default=a27.VERSION)
     args = parser.parse_args()
     args.output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory(dir=args.output.parent) as tmp:

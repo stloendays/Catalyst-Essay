@@ -82,7 +82,7 @@ import a27
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
-FEEDBACK_AMENDMENT = a27.DECISION_VERSION  # stamp for new builds; earlier amendments come from their workspaces
+FEEDBACK_AMENDMENT = a27.ACCOUNT_VERSION  # stamp for new builds; earlier amendments come from their workspaces
 A16, A17, A18, A19, A20, A21, A22 = "A16", "A17", "A18", "A19", "A20", "A21", "A22"
 
 
@@ -1239,6 +1239,11 @@ class BuildMixin:
             s["a22_ranking"] = a22.ranking(m, df, ref)
             if modern:
                 s["cheapest"]["lab_equilibrium_status"] = best.lab_equilibrium_status
+                if self.amendment >= a27.ACCOUNT_VERSION:
+                    s["cheapest"].update(idx=int(best.idx), page=str(best.page), location=str(best.location),
+                                         lab_T_K=float(best.T_K), lab_P_bar=float(best.P_bar),
+                                         lab_pressure_reported=bool(best.lab_pressure_reported),
+                                         plant_T_K=float(best.plant_T_K), plant_P_bar=float(best.plant_P_bar))
                 s["matched_choices"] = a27.matched_choices(m, rows, amendment=self.amendment)
             try:                               # A22: three defined cost metrics, catalyst table, report figures
                 import a22_metrics

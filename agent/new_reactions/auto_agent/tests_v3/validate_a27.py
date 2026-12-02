@@ -98,7 +98,7 @@ def test_table():
     assert all(r["plant_T_K_of_best"] == 600. and r["lab_T_K_of_best"] == 523. for r in table)
 
 
-def test_entry(ws):
+def test_entry(ws, version="A27"):
     class Harness(build_mode.BuildMixin):
         amendment = "A27"
         build_version = "V3.6-hybrid-workflow"
@@ -112,19 +112,23 @@ def test_entry(ws):
             return model
 
     h = Harness()
+    h.amendment = version
     h.ws = ws
     recs = [row(1, "fast", 12., .78), row(2, "selective", 8., .98), row(3, "third", 6., .9)]
     model = SimpleNamespace(_a27_research=True, REACTION=RX, plant_cost=plant_cost, PARAMS={"zero": 0.})
     ref = dict(plant_cost(recs[0]), record=recs[0], name="fixture")
     model.reference = lambda: ref
     (ws/"model.py").write_text("# fixture model supplied by the test harness\n")
-    (ws/"build_version.json").write_text(json.dumps(dict(amendment="A27", version=h.build_version)))
+    (ws/"build_version.json").write_text(json.dumps(dict(amendment=version, version=h.build_version)))
     (ws/"model_check.json").write_text(json.dumps(dict(passed=True, check_inputs_key="fixture", input_fingerprint="fixture")))
     (ws/"sources.csv").write_text("parameter,type\nzero,assumption\n")
     assert a22_impact.compute(ws, model, ref, recs, bounded=True)["undefined_relative_elasticity_at_zero"] == ["zero"]
     reply = json.loads(h.b_run_analysis())
     assert reply["productivity_switches"] == 1 and "matched_choices" not in reply
     an = a25.checkpoint(h, "run_analysis")
+    if version >= a27.ACCOUNT_VERSION:
+        assert an["cheapest"]["lab_P_bar"] == 1. and an["cheapest"]["plant_P_bar"] == 6.
+        assert an["matched_choices"]["example"]["cost_bridge"]["status"] == "reconciled"
     assert an["matched_choices"]["example"]["property_test"]["priority"] == "selectivity"
     assert "a22_metrics_error" not in an and an["a22_metrics"]["lab_vs_plant"]["tied_ranks"]
     assert (ws/"fig_ranking.png").stat().st_size > 0
@@ -145,4 +149,6 @@ if __name__ == "__main__":
     test_table()
     with TemporaryDirectory() as tmp:
         test_entry(Path(tmp))
+    with TemporaryDirectory() as tmp:
+        test_entry(Path(tmp), a27.ACCOUNT_VERSION)
     print("A27 PASS: feed equilibrium, paired choices, property replay, ranked table, build and report")
