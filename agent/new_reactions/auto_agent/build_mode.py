@@ -79,6 +79,7 @@ import a20
 import a21
 import a25
 import a27
+import a274
 import development_gate
 import correlations
 
@@ -975,6 +976,7 @@ class BuildMixin:
                                        "choice. The separate overall rank correlation describes all catalyst entries.")
         failed = next((s.split(":", 1)[0] for s in log if ": FAILED: " in s), None)
         nxt = (f"fix the failure of {failed} shown in steps (later steps were not run), then call it again" if failed else
+               a274.debt_next_action(self, debt.get("items", [])) if key["open_debt"] and a274.on(self) else
                "resolve the open debt items (resolve_debt)" if key["open_debt"] else
                "request_critique" if not (self.ws / "critique.json").exists() else
                "answer open critique issues" if a19.open_review(self.ws) else "fill_report fields, then finish")
@@ -1064,8 +1066,15 @@ class BuildMixin:
                     if v is None or not math.isfinite(v) or v < 0:
                         fails.setdefault("balances_fields", []).append(f"{tag}: {k}")
                 if rec is not None and i <= 40:          # perturbation checks on the first 40 records (time)
-                    if m.plant_cost(dict(rec, S=min(1.0, rec["S"] + 0.05)))["cost_usd_per_t"] > c * (1 + 1e-6):
-                        fails["monotone_selectivity"].append(tag)
+                    up = m.plant_cost(dict(rec, S=min(1.0, rec["S"] + 0.05)))
+                    if up["cost_usd_per_t"] > c * (1 + 1e-6):
+                        if a274.on(self):          # A27.4: name the cost parts that rose, so the fix targets that term
+                            rose = sorted(k for k, v in up["parts"].items() if v > out["parts"].get(k, 0) + 1e-6 * c)
+                            fails["monotone_selectivity"].append(
+                                f"{tag}: cost rises with S + 0.05 through {', '.join(rose) or 'no single part'}; "
+                                "find why that part grows with selectivity in plant_cost, do not add a new cost term")
+                        else:
+                            fails["monotone_selectivity"].append(tag)
                     if m.plant_cost(dict(rec, r=rec["r"] * 2))["cost_usd_per_t"] > c * (1 + 1e-6):
                         fails["monotone_activity"].append(tag)
                     if abs(m.plant_cost(dict(rec))["cost_usd_per_t"] - c) > 1e-9 * c:
@@ -1434,6 +1443,8 @@ class BuildMixin:
         if a22_on(self):                       # A22: value-of-information focus on the debts
             import a22
             items = a22.focus_debts(items, previous.get("items", []))
+        if a274.on(self):                      # A27.4: each open item says how it is answered
+            items = a274.annotate_debts(items)
         evhash = hashlib.sha256((self.ws / "sources.csv").read_bytes() + (self.ws / "basis.json").read_bytes()).hexdigest()
         result = dict(input_fingerprint=self._fingerprint(), evidence_fingerprint=evhash,
                       previous_evidence_fingerprint=previous.get("evidence_fingerprint"), reference=base, items=items, probes=probes,

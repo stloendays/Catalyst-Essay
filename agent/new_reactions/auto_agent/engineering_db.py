@@ -122,7 +122,9 @@ def query(h, query_text, parameters):
                note=("verified generic engineering data; cite an entry with its sources_row (value exactly as given). "
                      "Use web_search only for what is not here or does not fit your conditions."))
     if not rows:
-        out["note"] = "no verified entry; search the literature or the web"
+        import a274
+        out["note"] = (a274.knowledge_note(h) if a274.on(h) else
+                       "no verified entry; search the literature or the web")
     if re.search(r"price|cost of|tariff", f"{query_text} {' '.join(map(str, parameters or []))}", re.I):
         out["price_table"] = ("utility, feed, metal and finance prices (electricity, natural gas, hydrogen, CO2, capital "
                               "recovery factor, fixed O&M, metals) come from the fixed price table: use lookup_price")

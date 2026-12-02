@@ -120,6 +120,7 @@ import feedback  # noqa: E402
 import a18_state  # noqa: E402
 import a19  # noqa: E402
 import a25  # noqa: E402
+import a274  # noqa: E402
 import development_gate  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 NUS_FETCH_TIMEOUT_S = 900
@@ -765,6 +766,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif allowed is not None and c.name not in allowed:
                     out_s = (f"ERROR {c.name} is not available in stage {self.stage}. Available now: {sorted(allowed)}. "
                              f"Call set_stage first if the work belongs to another stage.")
+                    if self.build and a274.on(self):
+                        out_s += a274.refusal_hint(self, c.name)
                 elif (self.build and not fresh and c.name in __import__("a22_impact").LIT_TOOLS and __import__("a22").a22_on(self)
                       and __import__("a22_impact").literature_saturated(self.ws)):
                     out_s = __import__("a22_impact").literature_saturated(self.ws)     # A22: literature depth by impact
@@ -851,6 +854,14 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     break
             elif self.build and a19_on(self):
                 reason = a18_state.stop_reason(self, usd_of)
+                if not reason and a274.closeout_due(self, a19.CLOSEOUT_TURNS):
+                    self._budget_closeout_tried = True     # A27.4: close-out from the turn budget
+                    started = a19.start_closeout(self, f"{a274.turns_left(self)} of {self.max_turns} turns left",
+                                                 budget=True)
+                    self.log({"turn": turn, "a274_budget_closeout": started})
+                    if not started["closeout"]:
+                        items.append({"role": "user", "content": "All finish checks pass. Call finish."})
+                    continue
                 if reason:                         # A19: feedback stop, then a bounded close-out when review/report are open
                     self.stop_reason = reason
                     self.log({"turn": turn, "a18_stop": reason})

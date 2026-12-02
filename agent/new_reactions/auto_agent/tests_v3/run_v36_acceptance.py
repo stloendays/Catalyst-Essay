@@ -17,6 +17,7 @@ TESTS += ['tests_v3/validate_a26.py']
 TESTS += ['tests_v3/validate_a27.py']
 TESTS += ['tests_v3/validate_a27p1.py']
 TESTS += ['tests_v3/validate_a27p3.py']
+TESTS += ['tests_v3/validate_a27p4.py']
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()

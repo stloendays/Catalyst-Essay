@@ -473,7 +473,7 @@ def finish_blockers(h):
     return [e for e in errs if not str(e).startswith("report field empty")]
 
 
-def start_closeout(h, reason):
+def start_closeout(h, reason, budget=False):
     """At a feedback stop: deterministic tools, report.md, and a close-out when review or report fields are open.
     Returns a log dict; h.closeout is set when the agent gets the close-out."""
     log = _deterministic_tools(h)
@@ -481,6 +481,8 @@ def start_closeout(h, reason):
     review, empty = open_review(h.ws), empty_fields(h.ws)
     blockers = finish_blockers(h)
     if not review and not empty and not blockers:
+        if budget:                         # A27.4: nothing open at the turn-budget point; the agent only has to finish
+            return dict(closeout=False, tools=log)
         render(h, closing=True)
         a18_state.update(h, "feedback stop")
         return dict(closeout=False, tools=log)
@@ -488,7 +490,7 @@ def start_closeout(h, reason):
     a18_state.update(h, "close-out")
     nl = chr(10)
     h.closeout_brief = (
-        f"Close-out (A19): the feedback stage stopped ({reason}). The harness ran {', '.join(log)} and rendered "
+        f"Close-out (A19): {'the turn budget is nearly used' if budget else 'the feedback stage stopped'} ({reason}). The harness ran {', '.join(log)} and rendered "
         f"report.md. You have at most {CLOSEOUT_USD:.0f} USD and {CLOSEOUT_TURNS} turns, then the run ends as it stands; "
         f"the last {CLOSEOUT_WRITE_TURNS} turns allow only {sorted(WRITE_TOOLS)} while a report field is empty."
         + nl + "1 Answer every unanswered major critique issue with respond_critique(s): when the issue is a real error in "
