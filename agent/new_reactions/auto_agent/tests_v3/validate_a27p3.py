@@ -8,12 +8,23 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import a26
+import a22
 import development_gate as gate
 import runner
 from types import SimpleNamespace
 
 
 class Regression(unittest.TestCase):
+    def test_separator_pressure_shapes(self):
+        unit = dict(type="separation", name="splitter", energy_method="unitops.separator_energy", P_in_bar=20.)
+        out = {"physics": {"units": [unit]}}
+        for values, passes in (([20., 1.], True), ([{"P_out_bar": 20}, {"P_out_bar": 1}], True),
+                               ({"product": 20, "tail": 1}, True), ([1., 1.], False),
+                               ([None, 1.], False), ([float("nan"), 1.], False), (20., False)):
+            with self.subTest(values=values):
+                unit["outlet_pressures"] = values
+                self.assertEqual(not a22.separator_failures(out, structured_only=False), passes)
+
     def test_two_reactors(self):
         physics = dict(reactor={}, units=[dict(name=n, type="reactor") for n in ("main", "guard")],
                        thermal_service_owners={"heat": dict(unit="heater", field="heat_duty_GJ_per_t",

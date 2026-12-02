@@ -94,6 +94,8 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
     # unitops_equipment, 2026-11-27: every hybrid design search failed on it since A21) must not replace them
     import registry, interfaces, unitops_equipment  # noqa: E401,F401
     import a23
+    import development_gate
+    structured_pressures_only = a23.stamp(ws) < development_gate.VERSION
     if a23.on_ws(ws):                            # A23: isolated load, fresh library copies
         import model_isolation
         m = model_isolation.load(ws, name='design_model', quiet=True)
@@ -152,7 +154,7 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
                 if card_p.exists():                     # A22: task card and separator pressures bound the search
                     import a22
                     failures += a22.card_failures(json.loads(card_p.read_text(encoding='utf-8')), out)
-                    failures += a22.separator_failures(out)
+                    failures += a22.separator_failures(out, structured_only=structured_pressures_only)
             metrics = dict(cost_usd_per_t=float(out['cost_usd_per_t']),
                            energy_GJ_per_t=float(out['balances']['energy_GJ_per_t']),
                            capex_usd=float(out['balances']['capex_usd']))

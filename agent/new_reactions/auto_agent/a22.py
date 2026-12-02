@@ -30,6 +30,7 @@ import math
 import re
 import shutil
 from pathlib import Path
+import development_gate
 
 A22 = "A22"
 HERE = Path(__file__).resolve().parent
@@ -165,14 +166,34 @@ def basis_failures(card, basis):
 
 
 # ------------------------------------------------------------------ separators
-def separator_failures(out):
+def separator_failures(out, structured_only=True):
     fails = []
     for u in (out.get("physics") or {}).get("units", []):
         if u.get("type") != "separation" and u.get("energy_method") != "unitops.separator_energy":
             continue
         pin = u.get("P_in_bar") or (u.get("feed") or {}).get("P_bar")
-        outs = [o.get("P_out_bar") for o in (u.get("outlet_pressures") or [])] or \
-               [o.get("P_bar") for o in (u.get("outlets") or [])]
+        raw = u.get("outlet_pressures") or []
+        if structured_only:
+            outs = [o.get("P_out_bar") for o in raw]
+        else:
+            if u.get("energy_method") != "unitops.separator_energy":
+                continue
+            if not isinstance(raw, (list, tuple, dict)):
+                fails.append(f"{u.get('name')}: outlet_pressures needs one pressure in bar per outlet")
+                continue
+            values = raw.values() if isinstance(raw, dict) else raw
+            outs = [o.get("P_out_bar") if isinstance(o, dict) else o for o in values]
+            if raw and any(isinstance(v, bool) or not isinstance(v, (int, float, str)) for v in outs):
+                fails.append(f"{u.get('name')}: outlet_pressures needs a pressure in bar for each outlet")
+                continue
+        outs = outs or [o.get("P_bar") for o in (u.get("outlets") or [])]
+        if not structured_only:
+            try:
+                if any(not math.isfinite(float(v)) or float(v) <= 0 for v in outs):
+                    raise ValueError
+            except (TypeError, ValueError):
+                fails.append(f"{u.get('name')}: outlet pressures must be finite positive bar values")
+                continue
         outs = [float(x) for x in outs if x is not None]
         if not pin or len(outs) < 2 or float(pin) <= 1.5:
             continue
@@ -646,7 +667,8 @@ def check(h, m, ref, recs):
     """All A22 gate failures for check_model: {name: [messages]}."""
     import csv
     card = _json(h.ws / CARD_FILE)
-    out = {"module_outputs": module_output_failures(h.ws), "separator_pressure": separator_failures(ref),
+    out = {"module_outputs": module_output_failures(h.ws), "separator_pressure": separator_failures(
+               ref, structured_only=getattr(h, "amendment", "") < development_gate.VERSION),
            "capital_sizing": list((ref.get("capex_program") or {}).get("unsized") or []),
            "high_impact_sources": __import__("a22_impact").high_assumptions(h.ws),
            "energy_ledger": energy_failures(ref, h.ws),
