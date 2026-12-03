@@ -3,6 +3,7 @@
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import atomic_layer
 import build_mode
 import mkm_solver
+import runner
 
 
 class Regression(unittest.TestCase):
@@ -51,6 +53,23 @@ class Regression(unittest.TestCase):
             serial = atomic_layer._map_lab_descriptors(atomic, ws, grid, rows, parallel=False)
             parallel = atomic_layer._map_lab_descriptors(atomic, ws, grid, rows, parallel=True)
             self.assertEqual(parallel, serial)
+
+    def test_worker_wait_allows_the_tool_deadline_to_interrupt(self):
+        with TemporaryDirectory() as folder:
+            ws = Path(folder)
+            (ws / "atomic.py").write_text(
+                "import time\nDESCRIPTORS = {'X': {'value': 0.5}}\n"
+                "def rate_from_descriptor(d, record):\n"
+                "    time.sleep(15)\n    return 1.0\n", encoding="utf-8",
+            )
+            atomic = atomic_layer.load_atomic(ws)
+            rows = [(i, {"T_K": 450. + i % 4, "P_bar": 1., "r": 1., "catalyst": "X"}, "X") for i in range(32)]
+            start = time.monotonic()
+            with self.assertRaises(runner.ToolTimeout):
+                runner.run_with_deadline(
+                    lambda: atomic_layer._map_lab_descriptors(atomic, ws, np.linspace(0., 1., 5), rows, parallel=True), 2.,
+                )
+            self.assertLess(time.monotonic() - start, 10.)
 
     def test_timeout_is_retried_after_scientific_inputs_change(self):
         h = build_mode.BuildMixin()

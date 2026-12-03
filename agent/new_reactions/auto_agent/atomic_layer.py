@@ -214,7 +214,10 @@ def _map_lab_descriptors(a, ws, grid, rows, parallel):
             tasks = [(ws, grid, group) for group in groups.values()]
             # Pool.__exit__ terminates workers if the tool deadline interrupts the parent.
             with get_context("spawn").Pool(workers) as pool:
-                mapped = pool.map(_map_descriptor_group, tasks, chunksize=1)
+                pending = pool.map_async(_map_descriptor_group, tasks, chunksize=1)
+                while not pending.ready():
+                    pending.wait(timeout=1.)
+                mapped = pending.get()
             return [item for _, item in sorted(pair for group in mapped for pair in group)]
     return [effective_descriptor(a, grid, rec, metal) for _, rec, metal in rows]
 
