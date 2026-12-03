@@ -811,6 +811,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                             restored = seal_restore(self.ws, sealed) if sealed is not None else ''
                         out_s += restored
                     except ToolTimeout:
+                        if c.name == "run_three_optima" and self.build and self.amendment >= "A27.6":
+                            self._three_optima_timed_out = self._fingerprint()
                         out_s = (f"ERROR timeout: {c.name} exceeded {TOOL_TIMEOUT_S * chain_x} s while executing your model.py/atomic.py; "
                                  "make them faster (vectorise, cache solutions, fewer grid points or solver iterations) and call it again")
                     except Exception as e:  # noqa: BLE001

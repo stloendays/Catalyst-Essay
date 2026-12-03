@@ -959,6 +959,8 @@ class BuildMixin:
                 log.append(f"{name}: ok")
                 self.log({"chained": name})
             except Exception as e:  # noqa: BLE001
+                if type(e).__name__ == "ToolTimeout" and name == "run_three_optima" and self.amendment >= "A27.6":
+                    self._three_optima_timed_out = fp
                 why = (f"timeout: {name} exceeded {limit} s while executing model.py/atomic.py; make them faster"
                        if type(e).__name__ == "ToolTimeout" else f"{type(e).__name__}: {str(e)[:300]}")
                 log.append(f"{name}: FAILED: {why}")
@@ -1672,6 +1674,11 @@ class BuildMixin:
             return "refused: run_analysis on current inputs first"
         if a25.checkpoint(self, "run_three_optima") and a25.checkpoint(self, "check_atomic"):
             return a25.reuse_reply("run_three_optima")
+        attempted = getattr(self, "_three_optima_timed_out", None)
+        if attempted is not None and attempted == self._fingerprint():
+            return ("refused: run_three_optima timed out on these same inputs. Profile atomic.py and model.py, "
+                    "fix the slow rate or costing calculation while preserving the declared grid and physics, "
+                    "then call check_model and try again. Finish requires a completed three_optima.json.")
         try:
             from .atomic_layer import three_optima
         except ImportError:

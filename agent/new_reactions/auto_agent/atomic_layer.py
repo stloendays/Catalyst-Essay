@@ -6,11 +6,15 @@ reference is imported here. logtof is log10 forward flux; net_tof is signed.
 import importlib.util
 import json
 import math
+import os
 import sys
 import time
+from collections import defaultdict
 from itertools import combinations
+from multiprocessing import get_context
 import numpy as np
 from scipy.optimize import brentq
+from mkm_solver import reuse_solutions
 
 try:
     from .physics_gate import check_physics, species_thermo, R
@@ -52,6 +56,7 @@ def optimum(a, grid, cond):
     return dict(D=float(grid[j]), logtof=float(vals[j]), grid_index=j, conditions=cond), vals
 
 
+@reuse_solutions()
 def check_atomic(h):
     failures = []
     engineering = getattr(h, "amendment", "") >= "A24"
@@ -190,6 +195,31 @@ def main_metal(a, rec):
     return max(candidates, key=lambda x: x[1])[0] if candidates else None
 
 
+@reuse_solutions()
+def _map_descriptor_group(task):
+    ws, grid, rows = task
+    atomic = load_atomic(ws)
+    return [(i, effective_descriptor(atomic, grid, rec, metal)) for i, rec, metal in rows]
+
+
+def _map_lab_descriptors(a, ws, grid, rows, parallel):
+    if parallel and len(rows) >= 32:
+        # Grouping determines scheduling only. Each row still uses its full measured inputs.
+        groups = defaultdict(list)
+        for row in rows:
+            rec = row[1]
+            groups[(rec["T_K"], rec["P_bar"])].append(row)
+        workers = min(4, os.cpu_count() or 1, len(groups))
+        if workers > 1:
+            tasks = [(ws, grid, group) for group in groups.values()]
+            # Pool.__exit__ terminates workers if the tool deadline interrupts the parent.
+            with get_context("spawn").Pool(workers) as pool:
+                mapped = pool.map(_map_descriptor_group, tasks, chunksize=1)
+            return [item for _, item in sorted(pair for group in mapped for pair in group)]
+    return [effective_descriptor(a, grid, rec, metal) for _, rec, metal in rows]
+
+
+@reuse_solutions()
 def three_optima(h):
     if not (h.ws / "analysis.json").exists():
         raise ValueError("run_analysis first")
@@ -252,16 +282,22 @@ def three_optima(h):
         by_metal[metal] = dict(D=at, cost=best, metal_price_usd_per_kg=accounted_price)
         if metal == refmetal and (validated_grid or a.ATOMIC.get("reference_metal_price_usd_per_kg", price) == price):
             ref_costs = curve
-    mapping, excluded = [], []
+    mapped_rows, excluded = [], []
     rankings = []
+    metal_logtof = {}
     for i, r in enumerate(recs):
         metal = main_metal(a, r)
         if metal is None:
             excluded.append(dict(paper=r["paper"], idx=r["idx"], reason="main metal absent from DESCRIPTORS"))
             continue
-        mapping.append(effective_descriptor(a, grid, r, metal))
+        mapped_rows.append((i, r, metal))
         # Intrinsic atomic rank uses literature metal descriptor; measured lab rank uses actual r.
-        rankings.append((a.logtof(a.DESCRIPTORS[metal]["value"], cond["T_K"], cond["p_bar"]), r["r"], -costs[i]))
+        if metal not in metal_logtof:
+            metal_logtof[metal] = a.logtof(a.DESCRIPTORS[metal]["value"], cond["T_K"], cond["p_bar"])
+        rankings.append((metal_logtof[metal], r["r"], -costs[i]))
+    rate_method = (a.ATOMIC.get("rate_source") or {}).get("method")
+    mapping = _map_lab_descriptors(a, h.ws, grid, mapped_rows,
+                                   parallel=getattr(h, "amendment", "") >= "A27.6" and rate_method == "mkm_steady_state")
     disagreements = {}
     for i, j in combinations(range(3), 2):
         pairs = [(x, y) for x, y in combinations(rankings, 2) if x[i] != y[i] and x[j] != y[j]]
