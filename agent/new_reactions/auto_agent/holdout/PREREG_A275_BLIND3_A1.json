@@ -1,0 +1,9 @@
+{
+ "id": "A27.5-BLIND3-A1",
+ "written": "2026-12-03T17:00:00",
+ "amends": "PREREG_A275_BLIND3.json",
+ "change": "Verdict on nh3dec_a275_r2 (ledger status 'close-out incomplete', stop_reason 'feedback converged', 204 agent calls, 130.6 working minutes, 0 wait minutes, 17.97 USD list price, model_check passed on current inputs, check_atomic passed). The only remaining finish blocker is 'run current three_optima.json'. trace.jsonl shows run_three_optima failing four times with 'timeout: run_three_optima exceeded 900 s while executing model.py/atomic.py' (check_model chain at turn 191, close-out at turn 191, finish reruns and finish at turn 203), and an earlier direct call refused with 'pass check_atomic on current inputs first' (turn 180). model.py and atomic.py are files written by the agent; every check_atomic call in this run took 85-121 s, against 0.3-4.7 s in nh3dec_a275_r1 under the same frozen harness. No external cause: the Windows System log from 14:20 to 16:45 has no Kernel-Power, sleep, shutdown, bugcheck, logoff or EventLog 6006/6008 event; API-YES was listening on 8788; wait_minutes is 0; the trace has no MemoryError, disk-full or gateway/network error. Under the rule of PREREG_A17_BLIND3_A2.json (user, 2026-11-24) this is an end caused by the agent's own work, so nh3dec_a275_r2 is a failure: it keeps its place among the three NH3-decomposition runs, is reported with its numbers and its status, and is not repeated. Its outputs (analysis.json, sensitivity.json, report.md) stay in the record. No frozen file is changed.",
+ "failed": [
+  "nh3dec_a275_r2"
+ ]
+}
