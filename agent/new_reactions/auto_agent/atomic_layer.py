@@ -209,7 +209,8 @@ def _map_lab_descriptors(a, ws, grid, rows, parallel):
         for row in rows:
             rec = row[1]
             groups[(rec["T_K"], rec["P_bar"])].append(row)
-        workers = min(4, os.cpu_count() or 1, len(groups))
+        # Each worker handles independent, CPU-bound steady-state solves.
+        workers = min(12, max(1, (os.cpu_count() or 1) // 2), len(groups))
         if workers > 1:
             tasks = [(ws, grid, group) for group in groups.values()]
             # Pool.__exit__ terminates workers if the tool deadline interrupts the parent.
