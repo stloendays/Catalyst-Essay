@@ -670,9 +670,10 @@ def check(h, m, ref, recs):
     out = {"module_outputs": module_output_failures(h.ws), "separator_pressure": separator_failures(
                ref, structured_only=getattr(h, "amendment", "") < development_gate.VERSION),
            "capital_sizing": list((ref.get("capex_program") or {}).get("unsized") or []),
-           "high_impact_sources": __import__("a22_impact").high_assumptions(h.ws),
            "energy_ledger": energy_failures(ref, h.ws),
            "task_card": card_failures(card, ref) + basis_failures(card, _json(h.ws / "basis.json", {}) or {})}
+    if getattr(h, "amendment", "") < "A27.6":
+        out["high_impact_sources"] = __import__("a22_impact").high_assumptions(h.ws)
     live, spread = transfer_failures(m, recs, ref)
     out["activity_transfer"], out["transfer_spread"] = live, spread
     sp = h.ws / "sources.csv"
@@ -770,7 +771,8 @@ def finish_errors(h):
         errs.append(f"reference cost {rc:.6g} is more than {100 * OPT_REL:.0f} % above the design optimum {opt:.6g} "
                     "(design_opt.json): adopt the optimum in sources.csv, or rerun optimize_design if the model changed")
     import a22_impact
-    errs += a22_impact.high_assumptions(h.ws)
+    fingerprint = h._fingerprint() if getattr(h, "amendment", "") >= "A27.6" else None
+    errs += a22_impact.high_assumptions(h.ws, fingerprint)
     an = _json(h.ws / "analysis.json", {}) or {}
     rk = an.get("a22_ranking") or {}
     all_lower_bounds = (getattr(h, "amendment", "") >= "A27" and rk.get("status") == "no unsaturated record"

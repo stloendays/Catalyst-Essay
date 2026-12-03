@@ -62,7 +62,7 @@ def _cost_err(m):
         return None, f"{type(e).__name__}: {str(e)[:120]}"
 
 
-def compute(ws, m, ref, recs, bounded=False):
+def compute(ws, m, ref, recs, bounded=False, input_fingerprint=None):
     """bounded (A23): steps stay inside the parameter's valid range (a23.bounded_elasticity); the refusals are reported as
     domain limits and UNSTABLE is kept for failures or explosions inside the range."""
     import a22
@@ -150,6 +150,8 @@ def compute(ws, m, ref, recs, bounded=False):
                + ("; A23: steps inside the valid range (shortened to 5/2/1 % or one-sided at a domain limit)" if bounded else ""))
     if zero_baselines:
         doc["undefined_relative_elasticity_at_zero"] = zero_baselines
+    if input_fingerprint is not None:
+        doc["input_fingerprint"] = input_fingerprint
     (ws / FILE).write_text(json.dumps(doc, indent=1, default=str), encoding="utf-8")
     return doc
 
@@ -168,9 +170,11 @@ def summary(ws):
             f"{'%.2g' % (100 * dep) + '%' if dep is not None else 'n/a'} of cost")
 
 
-def high_assumptions(ws):
+def high_assumptions(ws, input_fingerprint=None):
     """HIGH parameters that rest on an assumption: they need a source or type=design."""
     d = _json(Path(ws) / FILE) or {}
+    if input_fingerprint is not None and d.get("input_fingerprint") != input_fingerprint:
+        return []
     out = []
     for p in d.get("high", []):
         if p.get("type") == "assumption":

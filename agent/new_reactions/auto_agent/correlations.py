@@ -199,7 +199,9 @@ def estimate(ws, method, inputs):
 
 
 PROPERTIES = ("Tc_K", "Pc_bar", "omega", "Tb_K", "Tm_K", "MW", "Hf_gas_J_mol", "Gf_gas_J_mol", "Hvap_Tb_J_mol",
+              "Hvap_J_mol",
               "Cp_gas_J_mol_K", "Psat_bar", "Zc", "Vc_m3_mol")
+T_DEPENDENT = ("Cp_gas_J_mol_K", "Psat_bar", "Hvap_J_mol")
 
 
 def lookup(ws, species, properties, T_K=None):
@@ -215,8 +217,8 @@ def lookup(ws, species, properties, T_K=None):
     unknown = [p for p in props if p not in PROPERTIES]
     if unknown:
         raise ValueError(f"unknown properties {unknown}; available {list(PROPERTIES)}")
-    if any(p in ("Cp_gas_J_mol_K", "Psat_bar") for p in props) and not T_K:
-        raise ValueError("Cp_gas_J_mol_K and Psat_bar need T_K")
+    if any(p in T_DEPENDENT for p in props) and not T_K:
+        raise ValueError("Cp_gas_J_mol_K, Psat_bar and Hvap_J_mol need T_K")
 
     def value(p):
         c = chemicals
@@ -246,6 +248,9 @@ def lookup(ws, species, properties, T_K=None):
             tb = c.phase_change.Tb(cas)
             return None if tb is None else Chemical(cas, T=tb).Hvapm
         ch = Chemical(cas, T=float(T_K))
+        if p == "Hvap_J_mol":
+            return (ch.EnthalpyVaporization.T_dependent_property(float(T_K))
+                    if ch.Tc is not None and 0 < float(T_K) < ch.Tc else None)
         if p == "Cp_gas_J_mol_K":
             return ch.HeatCapacityGas.T_dependent_property(float(T_K))
         if p == "Psat_bar":
@@ -264,14 +269,19 @@ def lookup(ws, species, properties, T_K=None):
             missing.append(p)
             continue
         v = float(v)
-        inputs = {"species": str(species), "CAS": cas, **({"T_K": float(T_K)} if T_K and p in ("Cp_gas_J_mol_K", "Psat_bar") else {})}
+        inputs = {"species": str(species), "CAS": cas,
+                  **({"T_K": float(T_K)} if p in T_DEPENDENT else {})}
         eid = hashlib.sha256(json.dumps(["database", p, inputs], sort_keys=True).encode()).hexdigest()[:10]
         src = f"chemicals {chemicals.__version__} / thermo {thermo.__version__} (github.com/CalebBell), default data source"
+        unit = "J/mol" if p == "Hvap_J_mol" else p.split("_", 1)[1] if "_" in p else "1"
+        applicability = ("pure-component saturation enthalpy correlation at T_K; use a mixture model for "
+                         "nonideal column duties" if p == "Hvap_J_mol" else "tabulated pure-component value")
         log[eid] = dict(id=eid, method=f"database:chemicals/{p}", kind="database", inputs=inputs, outputs={p: v}, value=v,
-                        low=v, high=v, unit=p.split("_", 1)[1] if "_" in p else "1", source=src,
-                        applicability="tabulated pure-component value", warnings=[])
+                        low=v, high=v, unit=unit, source=src, applicability=applicability, warnings=[])
         out[p] = dict(value=v, id=eid, sources_row=dict(type="published", source=f"{DB_URL}database:chemicals/{p}",
                                                         location=f"{ESTIMATES_FILE}#{eid}", value=v))
+        if p == "Hvap_J_mol":
+            out[p].update(unit=unit, applicability=applicability)
     log_p.write_text(json.dumps(log, indent=1), encoding="utf-8")
     return dict(species=species, CAS=cas, values=out, missing=missing,
                 note="missing values: search the literature, then estimate_constant")
@@ -311,7 +321,8 @@ def source_failures(ws, rows):
         if not any(_close(val, rec["value"] * 10 ** k) and (db or _close(lo, rec["low"] * 10 ** k) and _close(hi, rec["high"] * 10 ** k))
                    for k in range(-9, 10)):
             bad.append(f"{name}: value/low/high differ from estimate {eid} ({rec['value']:.6g} [{rec['low']:.6g}, "
-                       f"{rec['high']:.6g}] {rec['unit']}); a value computed from it is type design")
+                       f"{rec['high']:.6g}] {rec['unit']}); cite the result for the actual quantity and operating "
+                       "conditions. Use type=design for a controllable process variable only")
     return bad
 
 

@@ -97,6 +97,10 @@ A27.4 close-out: after check_model passes, call draw_bfd (block flow diagram fro
 and follow the next_action of check_model: answer open debts with resolve_debts, request_critique, answer it,
 revise_workflow, fill_report, finish. finish reruns the deterministic tools (check_model chain, draw_bfd) itself when
 only their outputs are out of date, so do not spend turns rerunning them before finish.
+Fixed physical properties are evidence inputs. For a separation duty that uses a saturation enthalpy, call
+lookup_property with Hvap_J_mol and the process temperature, and cite that record with matching units. Check the
+applicability to the mixture. A derived ratio requires its own evidence and numerical basis; a component vapour
+pressure is a different quantity. Use design bounds for controllable process variables.
 """
 BFD_STALE = "draw_bfd: fig_bfd.png missing or older than flowsheet.json / energy_ledger.csv"
 RERUN_PREFIXES = ("run current ", "rerun ", "pass check_model on current inputs", BFD_STALE)

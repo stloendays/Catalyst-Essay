@@ -2,6 +2,8 @@
 
 The primary engineering question is whether the same atomic, laboratory and plant optimum calculations finish within the existing per-tool deadline. The original 201-point descriptor grid, nonlinear convergence checks, steady-state seeds, solver fallback horizons, physical calculations and scientific acceptance rules define the comparison.
 
+The development gate also binds high-impact source checks to the current model inputs. The logged property lookup evaluates pure-component saturation enthalpy at the requested temperature and records its applicability. The PDH development replay motivated both checks before the first blind slot.
+
 - Preserve A27.5 as an earlier cohort. Its three ammonia-decomposition slots ended, including the second slot's adjudicated close-out failure.
 - Use the A27.5 failure as an offline performance diagnostic. Use the same physical inputs and keep the recorded run and outcome intact.
 - Before freezing, run fresh PDH and CO₂ methanation development builds with the A27.6 harness. Both must finish with a passed model check on the intended harness digest. The methanation build must also complete its atomic checks and three-optima artifact.

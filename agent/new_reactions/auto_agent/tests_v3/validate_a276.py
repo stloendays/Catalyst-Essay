@@ -1,22 +1,56 @@
 """A27.6 regressions for exact cached solves and parallel descriptor mapping."""
 
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import atomic_layer
+import a22_impact
 import build_mode
+import correlations
 import mkm_solver
 import runner
 
 
 class Regression(unittest.TestCase):
+    def test_impact_map_tracks_the_current_source_declaration(self):
+        with TemporaryDirectory() as folder:
+            ws = Path(folder)
+            sources = ws / "sources.csv"
+            params = {"separator.duty": 2.}
+            model = SimpleNamespace(PARAMS=params, reference=lambda: {"cost_usd_per_t": params["separator.duty"]})
+            sources.write_text("parameter,value,type\nseparator.duty,2,assumption\n", encoding="utf-8")
+            a22_impact.compute(ws, model, model.reference(), [], input_fingerprint="before")
+            self.assertTrue(a22_impact.high_assumptions(ws, "before"))
+            self.assertFalse(a22_impact.high_assumptions(ws, "after"))
+            sources.write_text("parameter,value,type\nseparator.duty,2,published\n", encoding="utf-8")
+            a22_impact.compute(ws, model, model.reference(), [], input_fingerprint="after")
+            self.assertFalse(a22_impact.high_assumptions(ws, "after"))
+            self.assertEqual(json.loads((ws / a22_impact.FILE).read_text(encoding="utf-8"))["high"][0]["type"], "published")
+
+    def test_saturation_enthalpy_lookup_uses_process_temperature_and_exact_log(self):
+        with TemporaryDirectory() as folder:
+            h = build_mode.BuildMixin()
+            h.ws, h.amendment = Path(folder), "A27.6"
+            args = ("propylene", ["Hvap_J_mol"])
+            warmer = json.loads(h.b_lookup_property(*args, T_K=326.))["values"]["Hvap_J_mol"]
+            cooler = json.loads(h.b_lookup_property(*args, T_K=300.))["values"]["Hvap_J_mol"]
+            self.assertLess(warmer["value"], cooler["value"])
+            self.assertEqual(warmer["unit"], "J/mol")
+            self.assertNotEqual(warmer["id"], cooler["id"])
+            self.assertEqual(json.loads(h.b_lookup_property(*args, T_K=400.))["missing"], ["Hvap_J_mol"])
+            row = dict(warmer["sources_row"], parameter="separator.duty", value=warmer["value"] / 1000., unit="kJ/mol")
+            self.assertFalse(correlations.source_failures(h.ws, [row]))
+            self.assertTrue(correlations.source_failures(h.ws, [dict(row, value=18.468)]))
+
     def test_steady_state_cache_keeps_pressure_and_results_independent(self):
         spec = dict(species={"A*": 1}, gases={"A2": 4., "B2": 1.}, T_K=600.,
                     overall={"A2": -1, "B2": 1}, steps=[

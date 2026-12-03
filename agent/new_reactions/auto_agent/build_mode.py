@@ -752,10 +752,12 @@ class BuildMixin:
         return json.dumps(correlations.estimate(self.ws, method, inputs), ensure_ascii=False, default=str)
 
     def b_lookup_property(self, species, properties, T_K=None):
-        if a21_on(self):                       # A21: scientific knowledge cache
-            return json.dumps(a21.cached_lookup(self.ws, species, properties or list(correlations.PROPERTIES), T_K,
+        properties = properties or list(correlations.PROPERTIES)
+        if a21_on(self) and "Hvap_J_mol" not in properties:
+            return json.dumps(a21.cached_lookup(self.ws, species, properties, T_K,
                                                 lambda s, p, t: correlations.lookup(self.ws, s, p, t)),
                               ensure_ascii=False, default=str)
+        # The saturation enthalpy is evaluated at this exact temperature, without cache interpolation.
         return json.dumps(correlations.lookup(self.ws, species, properties, T_K), ensure_ascii=False, default=str)
 
     def b_check_records(self, key, product, cofeed):
@@ -1089,12 +1091,15 @@ class BuildMixin:
                 if first_exc is None and feedback_on(self):
                     first_exc = feedback.explain_exception(e, self.ws).strip()
         # sources.csv: provenance gate (AI-BUILD-PDH-V1 amendment A1)
+        current_impact = getattr(self, "amendment", "") >= "A27.6"
         sp = self.ws / "sources.csv"
         src_fail = []
         if not sp.exists():
             src_fail.append("sources.csv missing")
         else:
-            for row in csv.DictReader(open(sp, encoding="utf-8")):
+            with sp.open(encoding="utf-8", newline="") as fh:
+                source_rows = list(csv.DictReader(fh))
+            for row in source_rows:
                 typ = (row.get("type") or "").strip().lower()
                 src, loc = (row.get("source") or ""), (row.get("location") or "").strip()
                 if typ in ("measured", "published"):
@@ -1112,8 +1117,9 @@ class BuildMixin:
                 else:
                     src_fail.append(f"{row.get('parameter')}: type must be measured, published, assumption or price_table")
             if design_opt.enabled(self):
-                with sp.open(encoding="utf-8") as fh:
-                    src_fail += design_opt.source_failures(list(csv.DictReader(fh)), hybrid=registry.enabled(self))
+                src_fail += design_opt.source_failures(source_rows, hybrid=registry.enabled(self))
+            if current_impact:
+                src_fail += correlations.source_failures(self.ws, source_rows)
             if self._is_v3() and (self.ws / "prices.json").exists():
                 src_fail += price_failures(self.ws)
         if src_fail:
@@ -1142,6 +1148,16 @@ class BuildMixin:
                     fails.setdefault(k, []).extend(v)
             except Exception as e:  # noqa: BLE001
                 fails.setdefault("a23", []).append(f"A23 checks could not run: {type(e).__name__}: {str(e)[:200]}")
+        impact_summary = None
+        fingerprint = self._fingerprint()
+        if current_impact and a22_on(self) and not any(fails.values()):
+            import a22_impact
+            try:
+                a22_impact.compute(self.ws, m, ref, recs, bounded=a23_on(self), input_fingerprint=fingerprint)
+                fails["high_impact_sources"] = a22_impact.high_assumptions(self.ws, fingerprint)
+                impact_summary = a22_impact.summary(self.ws)
+            except Exception as e:  # noqa: BLE001
+                fails["impact_map"] = [f"{type(e).__name__}: {str(e)[:200]}"]
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
@@ -1165,7 +1181,9 @@ class BuildMixin:
             if first_exc:
                 res["exception_location"] = first_exc
             res.update(self._review("check_model", res.get("failures", {})))
-        res["input_fingerprint"] = self._fingerprint()
+        res["input_fingerprint"] = fingerprint
+        if impact_summary:
+            res["impact_map"] = impact_summary
         if getattr(m, "_temperature_transfer_coverage", None) is not None:
             res["temperature_transfer_coverage"] = m._temperature_transfer_coverage
         if self.build_version >= "V3.3.1":
@@ -1173,7 +1191,7 @@ class BuildMixin:
         if a23_on(self) and ref is not None and ref.get("accounting"):   # A23: the harness equipment list and accounting
             (self.ws / "accounting.json").write_text(json.dumps(ref["accounting"], indent=1, default=str), encoding="utf-8")
         (self.ws / "model_check.json").write_text(json.dumps(res, indent=1, default=str), encoding="utf-8")
-        if a22_on(self) and res.get("passed"):  # A22: impact map (cost shares, elasticities, ranking movers)
+        if not current_impact and a22_on(self) and res.get("passed"):
             try:
                 import a22_impact
                 a22_impact.compute(self.ws, m, ref, recs, bounded=a23_on(self))   # A23: steps inside the valid range
