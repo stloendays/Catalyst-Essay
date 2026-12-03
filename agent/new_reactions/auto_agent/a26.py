@@ -158,7 +158,10 @@ def heat_supply(physics, reaction, suppressed, named_reactor=True):
                 if duty > fired * (1 + FLOW_TOL) + 1e-6:
                     raise ValueError(f"{owner}: reactor heat exceeds fuel supplied")
             elif source != "recovered_process_heat" or field != "recovered_heat_GJ_per_t":
-                raise ValueError(f"{owner}: reactor heat must come from fuel, electricity or a declared recovery field")
+                raise ValueError(f"{owner}: thermal_service_owners[{service_id!r}] sends {field} to the reactor with "
+                                 f"source={source!r}; allowed: source='fuel' (unit fields purchased_fuel_GJ_per_t "
+                                 "and/or internal_fuel_GJ_per_t), source='electricity' (electricity_GJ_per_t), or "
+                                 "source='recovered_process_heat' with field='recovered_heat_GJ_per_t'")
             supplied += duty
     q = (reaction or {}).get("heat_GJ_per_t", 0)
     if named_reactor and q > 0 and main not in units:

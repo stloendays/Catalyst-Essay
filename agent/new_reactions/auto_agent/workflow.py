@@ -134,6 +134,7 @@ def _write(ws, nodes, reason, changes, stages):
     path = root/f'rev_{number}.json'
     with path.open('x', encoding='utf-8') as f:
         f.write(data)
+    (ws/'workflow.json').write_text(data, encoding='utf-8')   # A27.4: the current revision where agents look for it
     with (ws/'workflow_events.jsonl').open('a', encoding='utf-8') as f:
         for change in changes:
             f.write(json.dumps(dict(revision=number, reason=reason, change=change,
@@ -143,7 +144,10 @@ def _write(ws, nodes, reason, changes, stages):
 
 def plan(ws, nodes, stages):
     if latest(ws):
-        raise ValueError('workflow already exists; use revise_workflow')
+        doc = latest(ws)
+        statuses = {n['node_id']: n['status'] for n in doc['nodes']}
+        raise ValueError(f"workflow already exists (revision {doc['revision']}, workflow.json): {statuses}; "
+                         "use revise_workflow")
     return _write(ws, nodes, 'initial plan', [dict(op='add', node=n) for n in nodes], stages)
 
 

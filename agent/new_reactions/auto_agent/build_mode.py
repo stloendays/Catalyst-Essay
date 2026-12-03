@@ -715,6 +715,9 @@ class BuildMixin:
     def b_estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation):
         return a20.estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation)
 
+    def b_draw_bfd(self):
+        return a274.draw_bfd(self)
+
     def b_fill_report(self, field, text):
         return a19.fill_report(self, field, text)
 
@@ -1330,6 +1333,8 @@ class BuildMixin:
             if getattr(self, "amendment", "") >= a27.DECISION_VERSION:
                 # Rendering either chart writes its metadata after analysis. Neither file is a model input.
                 chart_metadata = {"fig_cost_breakdown.tweak_keys.json", "fig_ranking.tweak_keys.json"}
+                if a274.on(self):              # A27.4: the block flow diagram's metadata and hand edits
+                    chart_metadata |= {"fig_bfd.tweak_keys.json", "fig_bfd.tweaks.json"}
                 fp = a25.fingerprint(self.ws, self.HARNESS_FILES | chart_metadata)
                 return self._check_dependencies(fp)
             return a25.fingerprint(self.ws, self.HARNESS_FILES)
@@ -1637,6 +1642,8 @@ class BuildMixin:
                 d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
                 if not d or d.get("input_fingerprint") != self._fingerprint() or (name == "atomic_check.json" and not d.get("passed")):
                     errors.append("run current " + name)
+        if a274.on(self):                      # A27.4: the block flow diagram of the current flowsheet
+            errors += a274.bfd_errors(self)
         return errors
 
     def b_run_sensitivity(self):

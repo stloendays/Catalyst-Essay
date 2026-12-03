@@ -8,7 +8,8 @@ from pathlib import Path
 
 VERSION = "A25"
 GENERATED = {"a22_catalysts.csv", "accounting.json", "focus.json", "impact_map.json", "model_skeleton.py",
-             "holdout_audit.json", "estimates.json", "atomic_calls.log"}
+             "holdout_audit.json", "estimates.json", "atomic_calls.log",
+             "workflow.json"}                  # A27.4: copy of the current workflow revision, written by the harness
 BASIS_FILES = {"prices.json", "task_card.json", "paper_weights.json"}
 INPUT_EXTENSIONS = {".py", ".json", ".jsonl", ".csv", ".tsv", ".yaml", ".yml", ".txt", ".toml", ".npy", ".npz"}
 ARTIFACTS = {

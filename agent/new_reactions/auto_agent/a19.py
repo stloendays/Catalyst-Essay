@@ -42,7 +42,7 @@ REPORT_FIELDS_FILE = "report_fields.json"
 NUMBERS_FILE = "report_numbers.json"
 CLOSEOUT_TOOLS = {"respond_critique", "respond_critiques", "estimate_impact", "query_dft", "replace_function", "check_model", "check_atomic",
                   "run_analysis", "run_sensitivity", "run_three_optima", "fill_report", "read_file", "revise_workflow",
-                  "resolve_debt", "resolve_debts", "assess_assumptions", "finish"}
+                  "resolve_debt", "resolve_debts", "assess_assumptions", "finish", "draw_bfd"}
 
 PROMPT = """
 
@@ -365,6 +365,10 @@ def render(h, closing=False):
     if a22.a22_on(h):                          # A22: leading group, figures and the three defined cost metrics
         import a22_metrics
         L += a22.report_lines(ws) + a22_metrics.report_lines(ws)
+    import a274
+    if a274.on(h):                             # A27.4: block flow diagram drawn by the harness
+        import bfd
+        L += bfd.report_lines(ws)
     to = _json(ws / "three_optima.json")
     if to:
         keys = [k for k in to if k != "input_fingerprint"][:12]
@@ -426,6 +430,19 @@ def render(h, closing=False):
 
 # ------------------------------------------------------------------ close-out
 def _deterministic_tools(h):
+    """The deterministic close-out tools; from A27.4 the block flow diagram is redrawn after them."""
+    log = _deterministic_core(h)
+    import a274
+    if a274.on(h) and (h.ws / "flowsheet.json").exists():
+        try:
+            a274.draw_bfd(h)
+            log.append("draw_bfd: ok")
+        except Exception as e:  # noqa: BLE001
+            log.append(f"draw_bfd: FAILED: {type(e).__name__}: {str(e)[:200]}")
+    return log
+
+
+def _deterministic_core(h):
     log = []
     steps = [("run_analysis", h.b_run_analysis), ("run_sensitivity", h.b_run_sensitivity)]
     if hasattr(h, "b_check_model"):
@@ -554,6 +571,11 @@ def final_close(h):
         stale = not a25.model_checkpoint(h, fp) or any(not a25.checkpoint(h, tool, fp) for tool in tools)
     if stale:
         log = _deterministic_tools(h)
+    else:
+        import a274
+        if a274.on(h) and a274.bfd_errors(h):      # A27.4: the diagram of the final flowsheet
+            a274.draw_bfd(h)
+            log.append("draw_bfd: ok")
     render(h, closing=True)
     a18_state.update(h, "close-out end")
     c = getattr(h, "closeout", None) or {}

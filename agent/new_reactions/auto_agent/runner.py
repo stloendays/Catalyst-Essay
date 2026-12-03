@@ -582,6 +582,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             if a19_on(self):                       # A19: review before convergence, report template, close-out
                 tools = tools + a19.A19_TOOLS
                 instructions += a19.PROMPT
+            if a274.on(self):                      # A27.4: block flow diagram, finish reruns deterministic tools
+                tools = tools + a274.TOOLS
+                instructions += a274.PROMPT
             from build_mode import a20_on
             if a20_on(self):                       # A20: fixed review, grading by cost impact
                 import a20
@@ -749,6 +752,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     # development builds called list_modules or describe_module in literature and parameter stages 12
                     # times and were refused each time)
                     allowed = set(allowed) | {"list_modules", "describe_module", "query_knowledge"}
+                if allowed is not None and a274.on(self):
+                    allowed = set(allowed) | a274.ALWAYS              # A27.4: draw_bfd in every stage
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                     if guided:
@@ -771,7 +776,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 elif (self.build and not fresh and c.name in __import__("a22_impact").LIT_TOOLS and __import__("a22").a22_on(self)
                       and __import__("a22_impact").literature_saturated(self.ws)):
                     out_s = __import__("a22_impact").literature_saturated(self.ws)     # A22: literature depth by impact
-                elif c.name == "finish" and self.build and (blockers := finish_errors(self)):
+                elif c.name == "finish" and self.build and (blockers := a274_finish_errors(self)):
                     out_s = "NOT FINISHED: " + json.dumps(blockers)
                     if guided:
                         out_s = completion_guidance(self, blockers)
@@ -999,6 +1004,16 @@ def completion_guidance(h, blockers):
         steps.append("compare workflow node validation_policy with artifacts, then revise_workflow for evidenced nodes in dependency order")
     return ("NOT FINISHED. " + ". ".join(steps) + "\nCurrent blockers: " + json.dumps(blockers[:14], ensure_ascii=False)
             + (f" (+{len(blockers)-14} more; recheck after fixes)" if len(blockers) > 14 else ""))
+
+
+def a274_finish_errors(h):
+    """finish_errors; from A27.4 the deterministic tools rerun first when only their outputs are out of date."""
+    blockers = finish_errors(h)
+    if blockers and a274.on(h):
+        blockers, log = a274.finish_reruns(h, blockers, finish_errors)
+        if log:
+            h.log({"a274_finish_reruns": log, "remaining": blockers[:14]})
+    return blockers
 
 
 def finish_errors(h):

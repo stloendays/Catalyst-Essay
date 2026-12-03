@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = "A27.4"
+VERSION = "A27.5"
 BLIND = {"nh3dec", "nh3", "meoh"}
 DEVELOPMENT = {"ch4": True, "pdh": False}
 

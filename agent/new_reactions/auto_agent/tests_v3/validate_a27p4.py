@@ -3,6 +3,7 @@ received in the feedback stage, and the turn at which the turn-budget close-out 
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
@@ -28,7 +29,7 @@ def harness(stage, turn, max_turns=300):
 
 class A274(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(gate.VERSION, a274.VERSION)
+        self.assertGreaterEqual(gate.VERSION, a274.VERSION)
         self.assertFalse(a274.on(SimpleNamespace(amendment="A27.3")))
 
     def test_a272_debts_answered_in_feedback(self):
@@ -77,6 +78,86 @@ class A274(unittest.TestCase):
         src = (Path(__file__).resolve().parents[1] / "runner.py").read_text(encoding="utf-8")
         self.assertIn("a274.refusal_hint(self, c.name)", src)
         self.assertIn("a274.closeout_due(self, a19.CLOSEOUT_TURNS)", src)
+
+
+FLOWSHEET = {  # generic: a feed loop with a feed-effluent exchanger, a recycle and a long fuel return
+    "units": [dict(name=n, type=t) for n, t in (
+        ("mixer", "other"), ("feed exchanger", "heat_exchanger"), ("fired heater", "furnace"), ("reactor", "reactor"),
+        ("effluent compressor", "compressor"), ("flash", "separation"), ("product column", "separation"),
+        ("purge splitter", "other"), ("fuel header", "other"))],
+    "streams": [dict(name=n, species=sp, **{"from": a, "to": b}) for n, a, b, sp in (
+        ("fresh feed", "boundary", "mixer", ["A"]), ("mixed feed", "mixer", "feed exchanger", ["A"]),
+        ("warm feed", "feed exchanger", "fired heater", ["A"]), ("hot feed", "fired heater", "reactor", ["A"]),
+        ("hot effluent", "reactor", "feed exchanger", ["A", "B", "C"]),
+        ("cooled effluent", "feed exchanger", "effluent compressor", ["A", "B", "C"]),
+        ("compressed effluent", "effluent compressor", "flash", ["A", "B", "C"]),
+        ("light gas", "flash", "fuel header", ["C"]), ("liquid", "flash", "product column", ["A", "B"]),
+        ("product", "product column", "boundary", ["B"]), ("bottoms", "product column", "purge splitter", ["A"]),
+        ("recycle", "purge splitter", "mixer", ["A"]), ("purge", "purge splitter", "fuel header", ["A"]),
+        ("internal fuel", "fuel header", "fired heater", ["A", "C"]),
+        ("combustion air", "boundary", "fired heater", ["O2", "N2"]), ("flue gas", "fired heater", "boundary", ["CO2"]))]}
+
+
+class A274Close(unittest.TestCase):
+    def test_bfd_layout(self):
+        import bfd
+        lay = bfd.layout(FLOWSHEET)
+        self.assertEqual(lay["cycles"], {"hot effluent", "recycle"})
+        self.assertEqual(lay["longs"], {"internal fuel"})      # the fuel return does not push the heater right
+        self.assertEqual(lay["rank"]["reactor"], lay["rank"]["fired heater"] + 1)
+        self.assertEqual(bfd._crossings(lay), 0)
+        self.assertEqual(bfd._pretty("hydrogen_psa"), "Hydrogen PSA")
+        self.assertEqual(bfd._formula("C3H8"), "C$_{3}$H$_{8}$")
+
+    def test_bfd_draw_and_finish_blocker(self):
+        import bfd
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "flowsheet.json").write_text(json.dumps(FLOWSHEET), encoding="utf-8")
+            (ws / "basis.json").write_text(json.dumps({"product": {"species": "B"}}), encoding="utf-8")
+            h = SimpleNamespace(amendment=gate.VERSION, ws=ws)
+            self.assertEqual(a274.bfd_errors(h), [a274.BFD_STALE])
+            out = json.loads(a274.draw_bfd(h))
+            for ext in ("png", "svg", "pdf"):
+                self.assertTrue((ws / f"fig_bfd.{ext}").stat().st_size > 1000)
+            self.assertEqual(out["crossings"], 0)
+            self.assertEqual(a274.bfd_errors(h), [])
+            self.assertIn("fig_bfd.png", "\n".join(bfd.report_lines(ws)))
+
+    def test_finish_reruns_deterministic_tools(self):
+        state = {"ran": 0}
+        h = SimpleNamespace(amendment=gate.VERSION)
+        orig = a19._deterministic_tools
+        a19._deterministic_tools = lambda h: state.update(ran=state["ran"] + 1) or ["check_model: ok", "draw_bfd: ok"]
+        try:
+            stale = ["rerun run_analysis on current inputs with a complete costs.csv", "rerun run_sensitivity after input changes"]
+            left, log = a274.finish_reruns(h, stale, lambda h: [])
+            self.assertEqual((left, state["ran"]), ([], 1))
+            real = ["unanswered major: r1:C2"]
+            left, log = a274.finish_reruns(h, real, lambda h: real)
+            self.assertEqual((left, log, state["ran"]), (real, [], 1))
+        finally:
+            a19._deterministic_tools = orig
+
+    def test_reactor_heat_message_names_the_source(self):
+        import a26
+        physics = dict(reactor={"name": "r"}, units=[dict(name="r", type="reactor"),
+                                                     dict(name="heater", heat_duty_GJ_per_t=3, purchased_fuel_GJ_per_t=4)],
+                       thermal_service_owners={"q": dict(unit="heater", field="heat_duty_GJ_per_t",
+                                                         source="purchased_fuel", sink="r")})
+        with self.assertRaisesRegex(ValueError, r"source='purchased_fuel'.*source='fuel'"):
+            a26.heat_supply(physics, {"heat_GJ_per_t": 3}, set())
+
+    def test_workflow_json_and_plan_refusal(self):
+        import build_mode as bm
+        import workflow
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from validate_a15 import valid_nodes
+        with TemporaryDirectory() as tmp:
+            workflow.plan(tmp, valid_nodes(), bm.STAGES)
+            self.assertEqual(json.loads((Path(tmp) / "workflow.json").read_text(encoding="utf-8"))["revision"], 1)
+            with self.assertRaisesRegex(ValueError, r"revision 1, workflow.json.*'report': 'planned'.*revise_workflow"):
+                workflow.plan(tmp, valid_nodes(), bm.STAGES)
 
 
 if __name__ == "__main__":

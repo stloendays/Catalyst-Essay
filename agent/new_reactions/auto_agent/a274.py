@@ -82,3 +82,48 @@ def closeout_due(h, closeout_turns):
     """The turn-budget close-out starts when the remaining turns equal the close-out length."""
     return (on(h) and not getattr(h, "closeout", None) and not getattr(h, "_budget_closeout_tried", False)
             and turns_left(h) <= closeout_turns)
+
+
+# ---------------------------------------------------------------- block flow diagram and finish reruns
+BFD_TOOL = {"type": "function", "name": "draw_bfd", "strict": True,
+            "description": "Draw the block flow diagram fig_bfd.{png,svg,pdf} from flowsheet.json and energy_ledger.csv "
+                           "with the harness's own layout code (no arguments; nothing to write). report.md shows it. "
+                           "Call it once the flowsheet and check_model pass, and again after the flowsheet changes.",
+            "parameters": {"type": "object", "additionalProperties": False, "properties": {}, "required": []}}
+TOOLS = [BFD_TOOL]
+ALWAYS = {"draw_bfd"}
+PROMPT = """
+A27.4 close-out: after check_model passes, call draw_bfd (block flow diagram from flowsheet.json, drawn by the harness)
+and follow the next_action of check_model: answer open debts with resolve_debts, request_critique, answer it,
+revise_workflow, fill_report, finish. finish reruns the deterministic tools (check_model chain, draw_bfd) itself when
+only their outputs are out of date, so do not spend turns rerunning them before finish.
+"""
+BFD_STALE = "draw_bfd: fig_bfd.png missing or older than flowsheet.json / energy_ledger.csv"
+RERUN_PREFIXES = ("run current ", "rerun ", "pass check_model on current inputs", BFD_STALE)
+
+
+def bfd_errors(h):
+    import bfd
+    if not (h.ws / "flowsheet.json").exists():
+        return []
+    return [] if bfd.current(h.ws) else [BFD_STALE]
+
+
+def draw_bfd(h):
+    import json
+    import bfd
+    return json.dumps(bfd.draw(h.ws))
+
+
+def needs_rerun(blockers):
+    return any(str(b).startswith(RERUN_PREFIXES) for b in blockers)
+
+
+def finish_reruns(h, blockers, errors_fn):
+    """When some finish blockers only say that deterministic outputs are out of date, run those tools (A19's
+    deterministic close-out set, then draw_bfd) and check again. Returns (blockers, log)."""
+    if not needs_rerun(blockers):
+        return blockers, []
+    import a19
+    log = a19._deterministic_tools(h)          # includes draw_bfd from A27.4
+    return errors_fn(h), log
