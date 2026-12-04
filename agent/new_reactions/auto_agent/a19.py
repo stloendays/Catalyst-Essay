@@ -17,11 +17,13 @@ stoichiometric selectivity. Generic: no reaction, catalyst or plant names.
 """
 import csv
 import json
+import math
 from pathlib import Path
 
 import a18_state
 import a19_tools
 import a25
+import development_gate
 
 A19 = "A19"
 CLOSEOUT_USD = 3.0
@@ -539,10 +541,50 @@ def finish_blockers(h):
     return [e for e in errs if not str(e).startswith("report field empty")]
 
 
+def retain_bounded_debt(h):
+    """Carry probed optional-source assumptions into the report as explicit uncertainties."""
+    if not development_gate.at_least(getattr(h, "amendment", ""), 31):
+        return []
+    import a274
+    retained = []
+    doc = a25.checkpoint(h, "assess_assumptions")
+    for row in doc.get("items", []):
+        if row["status"] != "open":
+            continue
+        item = row["item"]
+        low, high, swing = (row.get(k) for k in ("low", "high", "cost_swing_pct"))
+        endpoints = [row.get(k) or {} for k in ("low_result", "high_result")]
+        low_cost, high_cost = (p.get("cost") for p in endpoints)
+        low_energy, high_energy = (p.get("energy") for p in endpoints)
+        values = (low, high, swing, low_cost, high_cost, low_energy, high_energy)
+        if not all(isinstance(x, (float, int)) and math.isfinite(x) for x in values) or low >= high:
+            continue
+        if swing >= a274.SOURCE_SWING_PCT and not a274.boundary_item(item):
+            continue
+        note = (f"Retained at its declared value with a tested range of {low:g} to {high:g}. "
+                f"The reference cost spans {min(low_cost, high_cost):.2f} to {max(low_cost, high_cost):.2f} USD/t "
+                f"({swing:.2f}% of nominal). Purchased primary energy spans "
+                f"{min(low_energy, high_energy):.3g} to {max(low_energy, high_energy):.3g} GJ/t. "
+                "These bounds describe uncertainty from the current model.")
+        result = h.b_resolve_debt(item, "kept_as_uncertainty", note, "Current low and high probes in evidence_debt.json.")
+        if not result.startswith("refused"):
+            retained.append(item)
+    return retained
+
+
+def report_completion_tools(h):
+    if development_gate.at_least(getattr(h, "amendment", ""), 31):
+        return WRITE_TOOLS | {"resolve_debt", "resolve_debts", "revise_workflow", "respond_critique", "respond_critiques"}
+    return WRITE_TOOLS
+
+
 def start_closeout(h, reason, budget=False):
     """At a feedback stop: deterministic tools, report.md, and a close-out when review or report fields are open.
     Returns a log dict; h.closeout is set when the agent gets the close-out."""
     log = _deterministic_tools(h)
+    retained = retain_bounded_debt(h)
+    if retained:
+        log.append("report bounded uncertainty for " + ", ".join(retained))
     render(h)
     review, empty = open_review(h.ws), empty_fields(h.ws)
     blockers = finish_blockers(h)
@@ -558,7 +600,7 @@ def start_closeout(h, reason, budget=False):
     h.closeout_brief = (
         f"Close-out (A19): {'the turn budget is nearly used' if budget else 'the feedback stage stopped'} ({reason}). The harness ran {', '.join(log)} and rendered "
         f"report.md. You have at most {CLOSEOUT_USD:.0f} USD and {CLOSEOUT_TURNS} turns, then the run ends as it stands; "
-        f"the last {CLOSEOUT_WRITE_TURNS} turns allow only {sorted(WRITE_TOOLS)} while a report field is empty."
+        f"the last {CLOSEOUT_WRITE_TURNS} turns allow only {sorted(report_completion_tools(h))} while a report field is empty."
         + nl + "1 Answer every unanswered major critique issue with respond_critique(s): when the issue is a real error in "
         "the model, fix it (replace_function, then check_model, then run_analysis and run_sensitivity"
         + (", run_three_optima" if getattr(h, "atomic", False) else "") + ") and answer 'fixed'; otherwise answer "
@@ -566,7 +608,10 @@ def start_closeout(h, reason, budget=False):
         "the check tools they name)." + nl + "3 Fill the empty report fields with fill_report, using the numbers in "
         "report.md." + nl + "4 Call finish." + nl
         + f"Unanswered major issues: {review}" + nl + f"Empty report fields: {empty}" + nl
-        + f"Other finish errors: {blockers}" + nl + nl + "run_state.json:" + nl
+        + f"Other finish errors: {blockers}" + nl
+        + ("Use resolve_debts for any remaining evidence debt and revise_workflow for pending artifact validation."
+           + nl if development_gate.at_least(getattr(h, "amendment", ""), 31) else "")
+        + nl + "run_state.json:" + nl
         + json.dumps(a18_state.public_state(h.ws), ensure_ascii=False, default=str) + nl + nl
         + "critique.json (unanswered major issues):" + nl
         + json.dumps([i for r in (_json(h.ws / "critique.json") or {}).get("rounds", []) for i in r.get("issues", [])
@@ -588,10 +633,10 @@ def closeout_write_only(h):
     if not c.get("write_notice"):
         c["write_notice"] = True
         left = CLOSEOUT_TURNS - (getattr(h, "_turn", 0) - c["turn0"]) + 1
-        notice = (f"Close-out: {left} turns left, kept for the report. Only {sorted(WRITE_TOOLS)} are available now. "
+        notice = (f"Close-out: {left} turns left, kept for the report. Only {sorted(report_completion_tools(h))} are available now. "
                   f"Fill the empty fields {empty} with fill_report from the numbers in report.md (one call per field, "
                   "all in this turn), then call finish.")
-    return set(WRITE_TOOLS), notice
+    return set(report_completion_tools(h)), notice
 
 
 def closeout_over(h):
@@ -625,6 +670,9 @@ def final_close(h):
         if a274.on(h) and a274.bfd_errors(h):      # A27.4: the diagram of the final flowsheet
             a274.draw_bfd(h)
             log.append("draw_bfd: ok")
+    retained = retain_bounded_debt(h)
+    if retained:
+        log.append("report bounded uncertainty for " + ", ".join(retained))
     render(h, closing=True)
     a18_state.update(h, "close-out end")
     c = getattr(h, "closeout", None) or {}
