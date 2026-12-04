@@ -99,7 +99,8 @@ def has_pdf(doi, root=None):
 
 def catalog(root=None):
     """Bibliographic metadata for manually verified PDF batches. Check the file when serving a hit."""
-    for path in sorted((Path(root or ROOT) / "catalog").glob("*.csv")):
+    directory = Path(os.environ.get("PAPER_CATALOG_DIR") or (Path(root or ROOT) / "catalog"))
+    for path in sorted(directory.glob("*.csv")):
         with path.open(encoding="utf-8-sig", newline="") as f:
             for row in csv.DictReader(f):
                 doi = (row.get("doi") or "").strip().lower()

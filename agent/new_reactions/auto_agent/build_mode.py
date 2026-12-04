@@ -139,6 +139,9 @@ def modeling_brief(h):
     if development_gate.a29_on(h):
         parts.append("When reactor heat supplies preheat and steam, use unitops.reaction_heat_allocation "
                      "to get separate preheat, steam and residual cooling duties from one heat balance.")
+    if development_gate.at_least(getattr(h, "amendment", ""), 30):
+        parts.append("For fully priced material feeds, the harness prices the fresh masses in physics.boundary.in_t_per_t "
+                     "using prices.json. Supply the actual boundary flows and bind price ranges in sources.csv.")
     return (chr(10) * 2).join(p for p in parts if p)
 
 
@@ -1908,6 +1911,7 @@ def run_sensitivity(h, max_records=80):
         return re.sub(r"\s+", "", str(recs[min(ok)[1]]["catalyst"]).lower()) if ok else None
 
     c0, e0, base_costs, base_errors = evaluate()
+    reuse_nominal = development_gate.at_least(getattr(h, "amendment", ""), 30)
     k0 = base_costs[:len(recs)]
     scenarios, skipped = [], []
     if score_decision:
@@ -1922,7 +1926,7 @@ def run_sensitivity(h, max_records=80):
                 m.PARAMS[key] = v
                 scenario = dict(parameter=key, kind=kind, side=tag, value=v)
                 try:
-                    c, e, costs, errors = evaluate()
+                    c, e, costs, errors = (c0, e0, base_costs, base_errors) if reuse_nominal and v == old else evaluate()
                 except Exception as exc:  # noqa: BLE001
                     if not keep_going:
                         raise

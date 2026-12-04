@@ -80,17 +80,24 @@ class MemoryStatus(ctypes.Structure):
 
 
 class Campaign:
+    version = VERSION
+    run_tag = "a276"
+    base_registration = "PREREG_A275_BLIND3.json"
+    registration = "PREREG_A276_BLIND3.json"
+    literature_pool = "A27.6 campaign pool, initially empty"
+    shared_within_reaction = "Literature discovery and screening only, with fresh build contexts."
+
     def __init__(self, directory, ref, dev_index):
         self.directory = directory
         self.ref = git("rev-parse", ref)
-        self.dev_names = {rx: f"{rx}_a276_d{dev_index}" for rx in DEV}
-        self.previous = read(REVIEW / "holdout" / "PREREG_A275_BLIND3.json")
+        self.dev_names = {rx: f"{rx}_{self.run_tag}_d{dev_index}" for rx in DEV}
+        self.previous = read(REVIEW / "holdout" / self.base_registration)
         self.source = directory / f"source_{self.ref[:10]}"
         self.runtime = self.source / SUBTREE
         self.results = directory / "evaluation"
         self.results.mkdir(exist_ok=True)
         self.state_path = directory / "campaign_status.json"
-        self.state = read(self.state_path) or dict(version=VERSION, ref=self.ref, slots={}, attempts={}, scores={})
+        self.state = read(self.state_path) or dict(version=self.version, ref=self.ref, slots={}, attempts={}, scores={})
         if self.state["ref"] != self.ref:
             raise ValueError("Campaign directory already belongs to a different implementation")
         self.dev_env = self.environment("development")
@@ -124,7 +131,7 @@ class Campaign:
                 write(holdout / name, {key: selector[key] for key in IDENTIFIERS if key in selector})
 
     def ready(self, phase, env):
-        policy = read(POLICY)
+        policy = read(Path(env["LLM_POLICY_FILE"]))
         if policy["routes"] != ROUTES or policy["advisor_cap_usd"] != 0:
             raise ValueError("The campaign requires the established personal/GPT-PRO policy with zero advisor spend")
         probe_env = dict(env, PYTHONPATH=str(self.source / "agent/extraction"))
@@ -149,10 +156,12 @@ class Campaign:
             self.status(phase, f"Waiting for API-YES personal/GPT-PRO ({reason})")
             time.sleep(300)
 
+    def build_environment(self, phase, name):
+        return self.dev_env if phase == "development" else self.blind_env
+
     def build(self, phase, base, rx, question, flags):
         if base in self.state["slots"]:
             return self.state["slots"][base]
-        env = self.dev_env if phase == "development" else self.blind_env
         for suffix in SUFFIXES:
             name = base + suffix
             if name in self.state["attempts"]:
@@ -160,6 +169,7 @@ class Campaign:
             ws = RUNS / name
             if ws.exists():
                 raise RuntimeError(f"Unexpected existing workspace {ws}. Verify its ledger and process before resuming.")
+            env = self.build_environment(phase, name)
             self.ready(phase, env)
             if phase == "blind":
                 self.verify_freeze()
@@ -195,7 +205,7 @@ class Campaign:
 
     def freeze(self):
         prior = self.previous
-        file = REVIEW / "holdout" / "PREREG_A276_BLIND3.json"
+        file = REVIEW / "holdout" / self.registration
         if file.exists():
             self.frozen = read(file)
             self.verify_freeze()
@@ -204,7 +214,7 @@ class Campaign:
         import development_gate as gate
         sys.path.pop(0)
         harness = gate.harness_digest()
-        gate.require(RUNS, VERSION, harness)
+        gate.require(RUNS, self.version, harness)
         evidence = {rx: self.state["slots"][base] for rx, base in self.dev_names.items()}
         for rx, row in evidence.items():
             ws = Path(row["workspace"])
@@ -216,36 +226,36 @@ class Campaign:
             if gate.DEVELOPMENT[rx] and not (read(ws / "atomic_check.json").get("passed") is True and
                                              read(ws / "three_optima.json").get("grid_points") == 201):
                 raise ValueError(f"Atomic development outputs incomplete for {row['run']}")
-        if any(Path(self.blind_env["PAPER_POOL_DIR"]).glob("*.json")):
+        if any(Path(self.blind_env["PAPER_POOL_DIR"]).rglob("*.json")):
             raise ValueError("Blind screening pool must start empty")
         files = {
             str(p.relative_to(self.source).as_posix()): digest(p) for p in self.source.rglob("*")
-            if p.is_file() and p.suffix in (".py", ".json") and "__pycache__" not in p.parts
+            if p.is_file() and p.suffix in (".py", ".json", ".csv") and "__pycache__" not in p.parts
         }
         score_files = {
-            path: digest(REVIEW / path) for path in prior["frozen_sha256"]
+            path: digest(REVIEW / path) for path in prior.get("scoring_sha256", prior.get("frozen_sha256", {}))
             if (REVIEW / path).is_file()
         }
-        plan = [dict(slot=f"{rx}_a276_r{i}", reaction=rx, trial=i) for rx in ORDER for i in (1, 2, 3)]
-        self.frozen = dict(id="A27.6-BLIND3", written=datetime.now().isoformat(timespec="seconds"),
-                           base="PREREG_A275_BLIND3.json", implementation=self.ref, harness_sha256=harness,
-                           agent=dict(prior["agent"], literature_pool="A27.6 campaign pool, initially empty"),
+        plan = [dict(slot=f"{rx}_{self.run_tag}_r{i}", reaction=rx, trial=i) for rx in ORDER for i in (1, 2, 3)]
+        self.frozen = dict(id=f"{self.version}-BLIND3", written=datetime.now().isoformat(timespec="seconds"),
+                           base=self.base_registration, implementation=self.ref, harness_sha256=harness,
+                           agent=dict(prior["agent"], literature_pool=self.literature_pool),
                            tasks=prior["tasks"], slots=plan, development=evidence,
-                           shared_within_reaction="Literature discovery and screening only, with fresh build contexts.",
+                           shared_within_reaction=self.shared_within_reaction,
                            scheduling="Commit before first blind slot, one at a time in reaction order, full nine authorized.",
                            runtime_sha256=files, scoring_sha256=score_files)
         write(file, self.frozen)
         rel = str(file.relative_to(REPO))
         git("add", "--", rel)
-        git("commit", "-m", "Register A27.6 three-reaction blind campaign after prospective development", "--", rel)
+        git("commit", "-m", f"Register {self.version} three-reaction blind campaign after prospective development", "--", rel)
         self.verify_freeze()
 
     def verify_freeze(self):
         if self.frozen["implementation"] != self.ref:
             raise ValueError("Registered implementation differs from active snapshot")
-        relative = "agent/new_reactions/auto_agent/holdout/PREREG_A276_BLIND3.json"
+        relative = f"agent/new_reactions/auto_agent/holdout/{self.registration}"
         if json.loads(git("show", f"HEAD:{relative}")) != self.frozen:
-            raise ValueError("A27.6 registration must be committed before a blind run")
+            raise ValueError(f"{self.version} registration must be committed before a blind run")
         for root, key in ((self.source, "runtime_sha256"), (REVIEW, "scoring_sha256")):
             changed = [p for p, want in self.frozen[key].items() if digest(root / p) != want]
             if changed:
@@ -303,7 +313,7 @@ with contextlib.redirect_stdout(sys.stderr):
             if not (result["status"] == "finished" and result["model_check"] is True):
                 raise RuntimeError(f"{result['run']} failed the prospective development gate")
         self.freeze()
-        self.status("blind", f"{VERSION} locked; starting nine blind slots.")
+        self.status("blind", f"{self.version} locked; starting nine blind slots.")
         for rx in ORDER:
             target = self.frozen["tasks"][rx]
             for slot in self.frozen["slots"]:
@@ -317,8 +327,8 @@ with contextlib.redirect_stdout(sys.stderr):
                     ("held-out scoring and audit complete." if complete else "inspect scorer outputs."))
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(campaign_type=Campaign):
+    parser = argparse.ArgumentParser(description=campaign_type.__doc__ or __doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--ref", required=True)
     parser.add_argument("--dev-index", type=int, default=1)
@@ -329,7 +339,7 @@ def main():
         lock.seek(0)
         msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | 0x00000001 | 0x00000002)
-        campaign = Campaign(options.directory, options.ref, options.dev_index)
+        campaign = campaign_type(options.directory, options.ref, options.dev_index)
         try:
             campaign.run(options.prepare_only)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:

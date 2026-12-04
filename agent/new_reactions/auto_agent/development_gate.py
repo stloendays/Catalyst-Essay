@@ -4,14 +4,18 @@ import json
 from pathlib import Path
 
 A276 = "A27.6"
-VERSION = "A29"
+VERSION = "A30"
 BLIND = {"nh3dec", "nh3", "meoh"}
 DEVELOPMENT = {"ch4": True, "pdh": False}
 
 
+def at_least(version, amendment):
+    major = (version or "").partition(".")[0]
+    return major.startswith("A") and major[1:].isdecimal() and int(major[1:]) >= amendment
+
+
 def a29_on(h):
-    major = getattr(h, "amendment", "").partition(".")[0]
-    return major.startswith("A") and major[1:].isdecimal() and int(major[1:]) >= 29
+    return at_least(getattr(h, "amendment", ""), 29)
 
 
 def harness_digest():

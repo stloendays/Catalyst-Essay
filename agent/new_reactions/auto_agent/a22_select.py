@@ -65,13 +65,16 @@ def after_search(h, out_rows):
     h._pool_merged = True
     pool = _load(key)
     p = h.ws / "candidates.csv"
-    rows = list(csv.DictReader(open(p, encoding="utf-8"))) if p.exists() else []
+    rows = []
+    if p.exists():
+        with p.open(encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
     have = {r["doi"].lower() for r in rows} | {r["doi"].lower() for r in out_rows if r.get("doi")}   # this search: caller
     add = [dict(r, screened="", include="", confidence="", reason="pool") for d, r in pool["candidates"].items()
            if d not in have and _holdout_ok(h, r)]
     with open(p, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, FIELDS)
-        if not rows:
+        if f.tell() == 0:
             w.writeheader()
         for r in add:
             w.writerow({k: r.get(k, "") for k in FIELDS})

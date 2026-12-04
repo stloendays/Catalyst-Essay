@@ -463,6 +463,10 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
         parts["energy"] = elec * pe_gj + fuel * (pf or 0.0)
     if engineering is not None and "catalyst" in engineering:
         parts["catalyst"] = engineering["catalyst"]["usd_per_t_product"]
+    if engineering is not None and (feed := engineering.get("fresh_feed")):
+        feed["agent_usd_per_t_product"] = agent["parts"].get("feed")
+        if feed["complete"]:
+            parts["feed"] = feed["usd_per_t_product"]
     out["cost_usd_per_t"] = sum(_n(v) for v in parts.values())
     bal.update(capex_usd=total, capacity_t_per_y=cap, operating_hours_per_y=hours_per_y, electricity_GJ_per_t=elec,
                purchased_fuel_GJ_per_t=fuel, internal_fuel_GJ_per_t=internal,

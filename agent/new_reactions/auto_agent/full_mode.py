@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import shutil
 import sys
 import time
@@ -90,7 +91,16 @@ class FullMixin:
         shutil.copy(NR / "configs" / "metal_prices.json", self.ws / "configs" / "metal_prices.json")
 
     def f_search_papers(self, query, title_terms, n, from_year):
-        out = json.loads(self.t_search_papers(query, title_terms, n, from_year))
+        import development_gate
+        seed_dir = os.environ.get("A30_BIBLIOGRAPHY_DIR")
+        seed = (seed_dir and getattr(self, "build", None) and not getattr(self, "_bibliography_loaded", False)
+                and development_gate.at_least(getattr(self, "amendment", ""), 30))
+        if seed:
+            import a22_select
+            fixed = json.loads((Path(seed_dir) / (self.build + ".json")).read_text(encoding="utf-8"))
+            out = [r for r in fixed["candidates"] if a22_select._holdout_ok(self, r)]
+        else:
+            out = json.loads(self.t_search_papers(query, title_terms, n, from_year))
         p = self.ws / "candidates.csv"
         have = set()
         if p.exists():
@@ -105,7 +115,11 @@ class FullMixin:
                 w.writerow(dict(r, screened="", include="", confidence="", reason=""))
         short = [dict(doi=r["doi"], year=r["year"], title=(r["title"] or "")[:110], cites=r["cites"], has_pdf=r["has_pdf"]) for r in out]
         res = dict(new=len(new), total_candidates=len(have) + len(new), results=short[:40])
-        if hasattr(self, "paper_search_status"):
+        if seed:
+            self._bibliography_loaded = True
+            res["starting_bibliography"] = len(out)
+            res["note"] = "This first candidate set is available to each repeat of the reaction. Screen it and use further searches for evidence gaps."
+        elif hasattr(self, "paper_search_status"):
             res["search_status"] = self.paper_search_status
         import a22
         if getattr(self, "build", None) and a22.a22_on(self):     # A22: shared literature pool of this reaction

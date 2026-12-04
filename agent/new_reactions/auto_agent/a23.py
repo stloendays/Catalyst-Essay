@@ -59,6 +59,7 @@ def wrap_model(m, ws):
     import a26
     import a27
     import development_gate
+    import fresh_feed
     if getattr(m, "_a23_wrapped", False):
         return m
     card = _card(ws)
@@ -73,6 +74,9 @@ def wrap_model(m, ws):
     if engineering:
         flowsheet = json.loads((Path(ws) / "flowsheet.json").read_text(encoding="utf-8"))
         prices = json.loads((Path(ws) / "prices.json").read_text(encoding="utf-8"))["prices"]
+    common_feed_prices = development_gate.at_least(version, 30)
+    if common_feed_prices:
+        feed_params = fresh_feed.parameters(Path(ws) / "sources.csv")
     if physical_routing:
         feeds = equipment_auto._basis_feeds(ws)
 
@@ -105,6 +109,8 @@ def wrap_model(m, ws):
             if engineering and isinstance(out, dict) and not out.get("accounting"):
                 rec = out.get("record", {}) if reference else (a[0] if a else k.get("rec", {}))
                 closure, suppressed = a24.diagnose(out, m.REACTION, rec, m.PARAMS, prices, flowsheet)
+                if common_feed_prices:
+                    closure["fresh_feed"] = fresh_feed.account(out["physics"]["boundary"], prices, m.PARAMS, feed_params)
                 if physical_routing:
                     a26.apply(closure, suppressed, out["physics"], flowsheet, feeds,
                               named_reactor=version >= development_gate.A276)
