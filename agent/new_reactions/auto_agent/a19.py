@@ -222,6 +222,54 @@ def _table(head, rows):
     return out
 
 
+def _scenario_decision_lines(d):
+    if not d:
+        return []
+    lines = ["### Catalyst choice across sensitivity endpoints", "",
+             f"Compared {d['n_records']} of {d['n_total_records']} normalized records at nominal inputs and "
+             f"{d['n_evaluated_endpoints']} of {d['n_requested_endpoints']} requested one-at-a-time endpoints. "
+             f"{d['n_complete_records']} records costed successfully throughout the evaluated set.", ""]
+    if d["status"] != "evaluated":
+        reasons = {"no_nominal_cost": "Nominal inputs yielded zero costed panel records.",
+                   "no_feasible_endpoint": "Zero non-nominal endpoints provided both a reference and a panel cost.",
+                   "no_common_record": "Every record failed to cost in at least one evaluated scenario."}
+        return lines + [reasons[d["status"]], ""]
+
+    def label(record):
+        page = f", p. {record['page']}" if record["page"] else ""
+        return f"{record['catalyst']} ({record['paper']}, record {record['idx']}{page})"
+
+    rows = []
+    for name, choice in (("Nominal least cost", d["nominal"]), ("Lowest worst-case premium", d["minimax"])):
+        worst = choice["worst_case"]
+        if worst:
+            s = worst["scenario"]
+            scenario = (f"`{s['parameter']}` {s['side']} ({_fmt(s['value'], 3)})"
+                        if s["side"] != "nominal" else "nominal inputs")
+            regret = worst["regret_usd_per_t"]
+            benchmark = label(worst["best_record"])
+        else:
+            scenario = f"{len(choice['failed_evaluations'])} failed candidate evaluations"
+            regret, benchmark = None, None
+        rows.append([name, label(choice["record"]), choice["nominal_cost_usd_per_t"], regret, scenario, benchmark])
+    lines += _table(["Choice", "Experimental record", "Nominal USD/t", "Worst premium USD/t",
+                     "Determining scenario", "Least-cost record in that scenario"], rows) + [""]
+    failures = d["nominal"]["failed_evaluations"]
+    if failures:
+        first = failures[0]
+        scenario = first["scenario"]
+        location = f" in `{first['location']}`" if first.get("location") else ""
+        lines += [f"The nominal record's first failed evaluation occurred at `{scenario['parameter']}` "
+                  f"{scenario['side']} ({_fmt(scenario['value'], 3)}){location}. {first['detail']}", ""]
+    savings = d["worst_case_savings_usd_per_t"]
+    if savings is not None and d["minimax"]["record"] != d["nominal"]["record"]:
+        lines += [f"The lowest-worst-premium choice costs {_fmt(d['nominal_premium_usd_per_t'])} USD/t more at "
+                  f"nominal inputs and reduces the worst observed premium by {_fmt(savings)} USD/t.", ""]
+    lines += ["Each premium uses the least-cost successfully evaluated record in the same scenario as its benchmark. "
+              "Scope covers the evaluated panel and endpoints. See `sensitivity.json` for source locations and endpoint exclusions.", ""]
+    return lines
+
+
 def fill_report(h, field, text):
     if field not in FIELDS:
         return f"refused: field must be one of {list(FIELDS)}"
@@ -386,6 +434,7 @@ def render(h, closing=False):
             L += ["Bounds where the reference plant is infeasible (excluded from the swing):", ""]
             L += _table(["parameter", "side", "value", "reason"],
                         [[b["parameter"], b["side"], b["value"], b["error"]] for b in sens["infeasible_bounds"]]) + [""]
+    L += _scenario_decision_lines(sens.get("scenario_decision"))
     # uncertainties, warnings
     debt = _json(ws / "evidence_debt.json") or {}
     kept = [x for x in debt.get("items", []) if x.get("status") == "kept_as_uncertainty"]

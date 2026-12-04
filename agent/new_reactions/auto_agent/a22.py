@@ -668,7 +668,7 @@ def check(h, m, ref, recs):
     import csv
     card = _json(h.ws / CARD_FILE)
     out = {"module_outputs": module_output_failures(h.ws), "separator_pressure": separator_failures(
-               ref, structured_only=getattr(h, "amendment", "") < development_gate.VERSION),
+               ref, structured_only=getattr(h, "amendment", "") < development_gate.A276),
            "capital_sizing": list((ref.get("capex_program") or {}).get("unsized") or []),
            "energy_ledger": energy_failures(ref, h.ws),
            "task_card": card_failures(card, ref) + basis_failures(card, _json(h.ws / "basis.json", {}) or {})}

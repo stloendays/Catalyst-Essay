@@ -107,7 +107,7 @@ def wrap_model(m, ws):
                 closure, suppressed = a24.diagnose(out, m.REACTION, rec, m.PARAMS, prices, flowsheet)
                 if physical_routing:
                     a26.apply(closure, suppressed, out["physics"], flowsheet, feeds,
-                              named_reactor=version >= development_gate.VERSION)
+                              named_reactor=version >= development_gate.A276)
             evaluated_capacity = getattr(m, "_comparison_capacity_t_per_y", None) or cap
             result = equipment_auto.account(out, ws, hours, evaluated_capacity, calls, furnace_duty=furnace_duty,
                                             engineering=closure, suppressed=suppressed, size_knockout=physical_routing)

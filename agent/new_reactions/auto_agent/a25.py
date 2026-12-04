@@ -6,6 +6,8 @@ import io
 import json
 from pathlib import Path
 
+import sensitivity_decision
+
 VERSION = "A25"
 GENERATED = {"a22_catalysts.csv", "accounting.json", "focus.json", "impact_map.json", "model_skeleton.py",
              "holdout_audit.json", "estimates.json", "atomic_calls.log",
@@ -76,6 +78,10 @@ def checkpoint(h, tool, fp=None):
         return {}
     if tool == "check_atomic" and not doc.get("passed"):
         return {}
+    if tool == "run_sensitivity" and sensitivity_decision.enabled(h):
+        decision = doc.get("scenario_decision")
+        if not isinstance(decision, dict) or decision.get("method") != sensitivity_decision.METHOD:
+            return {}
     if not all((h.ws / f).is_file() for f in companion):
         return {}
     return doc

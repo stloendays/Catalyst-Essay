@@ -631,7 +631,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         summary = None
         budget_stop = budget_warned = a18_stop = False
         fresh = self.build and a25.enabled(self)
-        guided = fresh and self.amendment >= development_gate.VERSION
+        guided = fresh and self.amendment >= development_gate.A276
         last_impact = ""
         masked_items = set()
         for turn in range(self.max_turns):

@@ -95,7 +95,7 @@ def _continuous(ws, candidate=None, fixed=None, hybrid=False):
     import registry, interfaces, unitops_equipment  # noqa: E401,F401
     import a23
     import development_gate
-    structured_pressures_only = a23.stamp(ws) < development_gate.VERSION
+    structured_pressures_only = a23.stamp(ws) < development_gate.A276
     if a23.on_ws(ws):                            # A23: isolated load, fresh library copies
         import model_isolation
         m = model_isolation.load(ws, name='design_model', quiet=True)

@@ -500,6 +500,13 @@ def request_critique(h):
     payload = {"reaction": getattr(h, "reaction", ""), "physics": ref.get("physics"), "parts": ref.get("parts"),
                "checklist": [dict(id=c, item=t) for c, t in CL],
                "program_checks": prog["checks"], "sampled_records": sample_records(h, recs, n)}
+    import sensitivity_decision
+    if sensitivity_decision.enabled(h):
+        import a25
+        sensitivity = a25.checkpoint(h, "run_sensitivity")
+        failure = sensitivity_decision.reviewer_failure(sensitivity.get("scenario_decision", {}))
+        if failure:
+            payload["nominal_sensitivity_evaluation_failure"] = failure
     for name, lim in (("flowsheet.json", 30000), ("basis.json", 15000), ("sources.csv", 30000),
                       ("evidence_debt.json", 15000), ("decisions.jsonl", 20000), ("corrections.json", 15000),
                       ("estimates.json", 10000)):

@@ -81,6 +81,7 @@ import a25
 import a27
 import a274
 import development_gate
+import sensitivity_decision
 import correlations
 
 BUILD_MODE_VERSION = "V3.6-hybrid-workflow"
@@ -838,7 +839,7 @@ class BuildMixin:
         stored_key = prev.get("check_inputs_key") if fresh else getattr(self, "_checked_key", None)
         feedback_step = ("Current model passes. Enter feedback with set_stage, then call check_model there "
                          "to reuse this check and run pending analysis, sensitivity and debt assessment.")
-        guide_feedback = (getattr(self, "amendment", "") >= development_gate.VERSION and not self._chain_due()
+        guide_feedback = (getattr(self, "amendment", "") >= development_gate.A276 and not self._chain_due()
                           and not getattr(self, "closeout", None) and not getattr(self, "_deterministic_closeout", False))
         if prev.get("input_fingerprint") == fp_now and stored_key == key:
             if fresh and prev.get("passed") and self._chain_due():
@@ -1139,7 +1140,7 @@ class BuildMixin:
                 for k, v in a22.check(self, m, ref, recs).items():
                     fails.setdefault(k, []).extend(v)
             except Exception as e:  # noqa: BLE001
-                where = feedback.locate(e, self.ws) if getattr(self, "amendment", "") >= development_gate.VERSION else ""
+                where = feedback.locate(e, self.ws) if getattr(self, "amendment", "") >= development_gate.A276 else ""
                 fails.setdefault("a22", []).append(f"A22 checks could not run: {type(e).__name__}: {str(e)[:200]}" + ("\n" + where if where else ""))
         if a23_on(self) and ref is not None:   # A23: library patches, equipment closures and unit-operation trace
             import a23
@@ -1622,7 +1623,8 @@ class BuildMixin:
         if a25.enabled(self) and not a25.checkpoint(self, "run_analysis"):
             errors.append("rerun run_analysis on current inputs with a complete costs.csv")
         sp = self.ws / "sensitivity.json"
-        if sp.exists() and json.loads(sp.read_text(encoding="utf-8")).get("input_fingerprint") != self._fingerprint():
+        if sp.exists() and ((a25.enabled(self) and not a25.checkpoint(self, "run_sensitivity")) or
+                            (not a25.enabled(self) and a25.json_file(sp).get("input_fingerprint") != self._fingerprint())):
             errors.append("rerun run_sensitivity after input changes")
         check = json.loads((self.ws / "model_check.json").read_text(encoding="utf-8"))
         debt = json.loads((self.ws / "evidence_debt.json").read_text(encoding="utf-8"))
@@ -1860,31 +1862,53 @@ def _sensitivity_items(h):
 def run_sensitivity(h, max_records=80):
     from scipy.stats import spearmanr
     m = h._load_model()
-    recs = h._records()
+    all_records = h._records()
+    recs = all_records
     if len(recs) > max_records:            # deterministic thinning, keeps the record order
         step = len(recs) / max_records
         recs = [recs[int(i * step)] for i in range(max_records)]
+    score_decision = sensitivity_decision.enabled(h)
+    analysis_best, added_nominal = None, False
+    decision_records = recs
+    if score_decision:
+        analysis = a25.checkpoint(h, "run_analysis")
+        if analysis.get("cheapest"):
+            analysis_best = sensitivity_decision.record_key(analysis["cheapest"])
+            if all(sensitivity_decision.record_key(r) != analysis_best for r in recs):
+                anchor = next((r for r in all_records if sensitivity_decision.record_key(r) == analysis_best), None)
+                if anchor is not None:
+                    decision_records = [*recs, anchor]
+                    added_nominal = True
 
     def evaluate():
         ref = m.reference()
         failures = ref.get("accounting", {}).get("engineering", {}).get("failures", [])
         if failures:
             raise ValueError("; ".join(failures[:3]))
-        costs = []
-        for r in recs:
+        costs, record_errors = [], {}
+        for i, r in enumerate(decision_records):
             try:
                 out = m.plant_cost(r)
                 failures = out.get("accounting", {}).get("engineering", {}).get("failures", [])
-                costs.append(math.nan if failures else float(out["cost_usd_per_t"]))
-            except Exception:  # noqa: BLE001
-                costs.append(math.nan)
-        return float(ref["cost_usd_per_t"]), float(ref["balances"]["energy_GJ_per_t"]), costs
+                cost = math.nan if failures else float(out["cost_usd_per_t"])
+                if score_decision and failures:
+                    record_errors[i] = dict(code="engineering_check", detail=" / ".join(map(str, failures[:2]))[:180])
+            except Exception as exc:  # noqa: BLE001
+                cost = math.nan
+                if score_decision:
+                    record_errors[i] = sensitivity_decision.evaluation_error(exc, h.ws)
+            costs.append(cost)
+        return float(ref["cost_usd_per_t"]), float(ref["balances"]["energy_GJ_per_t"]), costs, record_errors
 
     def cheapest(costs):
         ok = [(c, i) for i, c in enumerate(costs) if math.isfinite(c)]
         return re.sub(r"\s+", "", str(recs[min(ok)[1]]["catalyst"]).lower()) if ok else None
 
-    c0, e0, k0 = evaluate()
+    c0, e0, base_costs, base_errors = evaluate()
+    k0 = base_costs[:len(recs)]
+    scenarios, skipped = [], []
+    if score_decision:
+        scenarios.append((dict(side="nominal"), base_costs, base_errors))
     keep_going = a19_on(h)          # A19: a bound where the reference plant is infeasible is recorded, not fatal
     rows, infeasible = [], []
     for key, lo, hi, kind in _sensitivity_items(h):
@@ -1893,14 +1917,25 @@ def run_sensitivity(h, max_records=80):
         try:
             for tag, v in (("low", lo), ("high", hi)):
                 m.PARAMS[key] = v
+                scenario = dict(parameter=key, kind=kind, side=tag, value=v)
                 try:
-                    c, e, k = evaluate()
+                    c, e, costs, errors = evaluate()
                 except Exception as exc:  # noqa: BLE001
                     if not keep_going:
                         raise
                     res[tag] = dict(value=v, infeasible=f"{type(exc).__name__}: {str(exc)[:200]}")
                     infeasible.append(dict(parameter=key, side=tag, value=v, error=res[tag]["infeasible"]))
+                    if score_decision:
+                        skipped.append(dict(scenario, reason="reference_evaluation_failed", detail=res[tag]["infeasible"]))
                     continue
+                if score_decision:
+                    if not math.isfinite(c) or c <= 0:
+                        skipped.append(dict(scenario, reason="invalid_reference_cost"))
+                    elif v == old:
+                        skipped.append(dict(scenario, reason="matches_nominal"))
+                    else:
+                        scenarios.append((scenario, costs, errors))
+                k = costs[:len(recs)]
                 fin = [i for i in range(len(k)) if math.isfinite(k[i]) and math.isfinite(k0[i])]
                 res[tag] = dict(value=v, cost=c, energy=e, cheapest=cheapest(k),
                                 spearman=float(spearmanr([k[i] for i in fin], [k0[i] for i in fin]).statistic) if len(fin) > 2 else None)
@@ -1919,8 +1954,13 @@ def run_sensitivity(h, max_records=80):
                                       ranking_spearman_min=min((r["min_spearman"] for r in rows if r["min_spearman"] is not None), default=None)))
     if keep_going:
         out["infeasible_bounds"] = infeasible
+    reply = dict(out, parameters=rows[:15])
+    if score_decision:
+        out["scenario_decision"] = sensitivity_decision.compare(
+            decision_records, scenarios, skipped, n_total=len(all_records),
+            analysis_best=analysis_best, added_nominal=added_nominal)
     (h.ws / "sensitivity.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
-    return dict(out, parameters=rows[:15])
+    return reply
 
 
 def lean_tools(tools):
