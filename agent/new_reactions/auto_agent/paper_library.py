@@ -15,6 +15,7 @@ atomic (temporary file, then rename), so several runs can share the library.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -54,11 +55,8 @@ def _log(entry, root=None):
 def get_pdf(doi, dst, root=None):
     """Copy the library PDF for this DOI to dst; True on a hit."""
     src = Path(root or ROOT) / "pdf" / (slug(doi) + ".pdf")
-    if not src.exists() or src.stat().st_size < 1000:
+    if not _is_pdf(src):
         return False
-    with open(src, "rb") as f:
-        if f.read(4) != b"%PDF":
-            return False
     _atomic_copy(src, Path(dst))
     return True
 
@@ -93,6 +91,23 @@ def _is_pdf(p):
             return f.read(4) == b"%PDF" and Path(p).stat().st_size >= 1000
     except OSError:
         return False
+
+
+def has_pdf(doi, root=None):
+    return _is_pdf(Path(root or ROOT) / "pdf" / (slug(doi) + ".pdf"))
+
+
+def catalog(root=None):
+    """Bibliographic metadata for manually verified PDF batches. Check the file when serving a hit."""
+    for path in sorted((Path(root or ROOT) / "catalog").glob("*.csv")):
+        with path.open(encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                doi = (row.get("doi") or "").strip().lower()
+                title = (row.get("title") or "").strip()
+                year = (row.get("year") or "").strip()
+                if doi.startswith("10.") and "/" in doi and title and year.isdecimal():
+                    yield dict(doi=doi, title=title, year=int(year), venue=row.get("venue") or "",
+                               cites=None, has_pdf=True, abstract="")
 
 
 def _pdf_text(p, pages=2):

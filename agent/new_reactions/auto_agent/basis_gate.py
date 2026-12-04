@@ -9,8 +9,14 @@ def evidence(ev, value=None):
         raise ValueError("evidence must be a mapping")
     typ = ev.get("type")
     if typ in ("measured", "published"):
-        if not re.search(r"https?://|10\.\d{4,9}/", ev.get("source", "")) or not ev.get("location", "").strip():
-            raise ValueError("published/measured evidence needs URL/DOI and location")
+        missing = []
+        source, location = ev.get("source"), ev.get("location")
+        if not isinstance(source, str) or not re.search(r"https?://|10\.\d{4,9}/", source):
+            missing.append("source (URL or DOI)")
+        if not isinstance(location, str) or not location.strip():
+            missing.append("location (page, table, figure or section)")
+        if missing:
+            raise ValueError("published/measured evidence needs " + " and ".join(missing))
     elif typ == "assumption":
         lo, hi = float(ev["low"]), float(ev["high"])
         if not all(math.isfinite(x) for x in (lo, hi)) or lo > hi or (value is not None and not lo <= value <= hi):
@@ -34,6 +40,14 @@ def basis_values(basis, prefix="basis"):
 
 
 def check_basis(path):
+    evidence_errors = []
+
+    def check_evidence(field, ev, value=None):
+        try:
+            evidence(ev, value)
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            evidence_errors.append(f"basis: {field}: {exc}")
+
     try:
         try:
             from .physics_gate import formula_elements
@@ -67,13 +81,15 @@ def check_basis(path):
             v = leaf["value"]
             if isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v):
                 raise ValueError(name + ": value must be numeric and finite")
-            evidence(leaf["evidence"], v)
+            check_evidence(name + ".evidence", leaf.get("evidence"), v)
         if b.get("purchased_preheat_reason") is not None:
-            evidence(b["purchased_preheat_reason"])
+            check_evidence("basis.purchased_preheat_reason", b["purchased_preheat_reason"])
         for name, ev in (b.get("zero_duty_evidence") or {}).items():
+            field = "basis.zero_duty_evidence." + name
             if not isinstance(ev, dict) or ev.get("type") not in ("measured", "published"):
-                raise ValueError("zero_duty_evidence " + name + " must be measured/published")
-            evidence(ev)
-        return []
+                evidence_errors.append(f"basis: {field}: evidence must be measured or published")
+            else:
+                check_evidence(field, ev)
+        return evidence_errors
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         return ["basis: " + str(exc)]

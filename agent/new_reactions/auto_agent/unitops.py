@@ -116,6 +116,28 @@ def heat_recovery(hot_duty_GJ_per_t, cold_duty_GJ_per_t, approach_fraction=0.85)
                 surplus_hot_GJ_per_t=max(hot_duty_GJ_per_t, 0.0) - rec)
 
 
+def reaction_heat_allocation(reaction_heat_GJ_per_t, preheat_demand_GJ_per_t, steam_recovery_fraction):
+    """Allocate net reactor heat once per tonne of product. Negative reaction duty denotes heat released.
+
+    Preheat demand is the eligible load after other heat supplies. Steam recovery is a fraction of the
+    released heat remaining after that preheat. The caller supplies a thermally feasible recovery basis.
+    """
+    if not math.isfinite(reaction_heat_GJ_per_t):
+        raise ValueError("reaction_heat_GJ_per_t must be finite")
+    if not math.isfinite(preheat_demand_GJ_per_t) or preheat_demand_GJ_per_t < 0:
+        raise ValueError("preheat_demand_GJ_per_t must be finite and nonnegative")
+    if not 0 <= steam_recovery_fraction <= 1:
+        raise ValueError("steam_recovery_fraction must be between 0 and 1")
+    released = max(0.0, -reaction_heat_GJ_per_t)
+    preheat = min(preheat_demand_GJ_per_t, released)
+    remaining = released - preheat
+    steam = steam_recovery_fraction * remaining
+    return dict(reaction_preheat_GJ_per_t=preheat, steam_heat_GJ_per_t=steam,
+                cooling_duty_GJ_per_t=remaining - steam,
+                unmet_preheat_GJ_per_t=preheat_demand_GJ_per_t - preheat,
+                reactor_heating_duty_GJ_per_t=max(0.0, reaction_heat_GJ_per_t))
+
+
 def recycle_loop(per_pass_conversion, purge_fraction):
     """Reactor with recycle of unconverted reactant and a purge (fraction of the recycle stream leaving the loop).
     Returns overall_conversion (fresh-feed basis), recycle_ratio (recycle / fresh feed of the key reactant) and

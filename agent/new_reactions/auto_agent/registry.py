@@ -50,6 +50,7 @@ _DOMAINS = {
     'stream_lhv': [('combustion_basis', 'eq', 'lower_heating_value')],
     'fired_heater': [('efficiency', 'fraction', None), ('duty_GJ_per_t', 'nonnegative', None)],
     'heat_recovery': [('approach_fraction', 'fraction', None), ('heat_recovery_method', 'eq', 'simplified')],
+    'reaction_heat_allocation': [],
     'recycle_loop': [('per_pass_conversion', 'fraction', None), ('purge_fraction', 'unit_interval', None)],
     'split': [('energy_method', 'present', None)],
     'cooling_utility': [('T_process_out_K', 'positive', None), ('cooling_duty_GJ_per_t', 'nonnegative', None)],
@@ -60,6 +61,7 @@ _DOMAINS = {
 _ASSUMPTIONS = {
     'split': 'Mass-balance-only ideal component split; separation requires an energy_method.',
     'heat_recovery': 'Simplified approach-fraction heat recovery; not pinch analysis.',
+    'reaction_heat_allocation': 'Steam recovery uses the heat remaining after eligible process preheat. The caller verifies temperature and steam pressure.',
     'solve': 'Single-site mean-field steady state; no lateral interactions or transport coupling.',
     'optimize': 'Local bounded continuous search with finite integer enumeration; no global-optimum guarantee.',
 }
@@ -102,6 +104,8 @@ def _entry(mod, name):
         'stream_lhv': {'value':'GJ/t'},
         'fired_heater': {k:'GJ/t' for k in ('purchased_energy_GJ_per_t','internal_fuel_GJ_per_t','fuel_fired_GJ_per_t','surplus_internal_fuel_GJ_per_t')},
         'heat_recovery': {k:'GJ/t' for k in ('recovered_heat_GJ_per_t','remaining_cold_duty_GJ_per_t','surplus_hot_GJ_per_t')},
+        'reaction_heat_allocation': {k:'GJ/t' for k in ('reaction_preheat_GJ_per_t','steam_heat_GJ_per_t',
+                                    'cooling_duty_GJ_per_t','unmet_preheat_GJ_per_t','reactor_heating_duty_GJ_per_t')},
         'recycle_loop': {k:'dimensionless' for k in ('overall_conversion','recycle_ratio','purge_loss_fraction')},
         'split': {'product':'{formula: kmol/t}', 'tail':'{formula: kmol/t}'},
         'cooling_utility': {'cooling_duty_GJ_per_t':'GJ/t','electricity_GJ_per_t':'GJ/t final', 'purchased_energy_GJ_per_t':'GJ/t declared basis', 'cop':'dimensionless','T_process_out_K':'K','cooling_medium':'enum'},
@@ -124,6 +128,7 @@ def _entry(mod, name):
 MODULES = {} if __name__ == '__main__' else {_e['module_id']: _e for _e in
            [_entry('unitops', n) for n in _DOMAINS] + [_entry('mkm_solver', 'solve'), _entry('design_opt', 'optimize')]}
 if MODULES:
+    MODULES['unitops.reaction_heat_allocation'].update(version='A29', validation='tests_v3/validate_a29.py')
     MODULES['mkm_solver.solve']['applicability_domain'] = [dict(field='site_model', op='eq', value='single_site_mean_field')]
     MODULES['design_opt.optimize']['applicability_domain'] = [dict(field='search_method', op='eq', value='local_bounded')]
 

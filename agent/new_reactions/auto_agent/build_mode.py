@@ -136,6 +136,9 @@ def modeling_brief(h):
     parts = [feedback.common_problems()] if feedback_on(h) else []
     if a17_on(h):
         parts.append(a17_tools.api_card())
+    if development_gate.a29_on(h):
+        parts.append("When reactor heat supplies preheat and steam, use unitops.reaction_heat_allocation "
+                     "to get separate preheat, steam and residual cooling duties from one heat balance.")
     return (chr(10) * 2).join(p for p in parts if p)
 
 

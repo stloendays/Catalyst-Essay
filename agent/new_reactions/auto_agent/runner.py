@@ -14,6 +14,7 @@ import argparse
 import lean_chem
 import design_opt
 import registry
+import literature_search
 import base64
 import hashlib
 import csv
@@ -69,7 +70,7 @@ Rules: never invent numbers or sources; if something cannot be found, say so and
 TOOLS = [
     {"type": "web_search"},
     {"type": "function", "name": "search_papers", "strict": True,
-     "description": "OpenAlex search for open-access journal articles. Returns doi, year, venue, citations, has_pdf and a short abstract.",
+     "description": "Search journal article metadata. Returns DOI, title, year, venue, citations, PDF availability and a short abstract.",
      "parameters": {"type": "object", "additionalProperties": False, "required": ["query", "title_terms", "n", "from_year"],
                     "properties": {"query": {"type": "string"}, "title_terms": {"type": "string", "description": "words that must appear in the title"},
                                    "n": {"type": "integer"}, "from_year": {"type": "integer"}}}},
@@ -248,6 +249,13 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
 
     # ------------------------------------------------------------ tools
     def t_search_papers(self, query, title_terms, n, from_year):
+        if development_gate.a29_on(self):
+            rows, self.paper_search_status = literature_search.discover(
+                query, title_terms, n, from_year,
+                lambda row, doi: not holdout_hit(getattr(self, "holdout", None),
+                                                 json.dumps(dict(row, doi=doi), ensure_ascii=False)))
+            self.log({"paper_search": self.paper_search_status, "n": len(rows)})
+            return json.dumps(rows, ensure_ascii=False)
         url = ("https://api.openalex.org/works?search=" + urllib.parse.quote(query) + "&filter=title.search:"
                + urllib.parse.quote(title_terms) + f",is_oa:true,type:article,publication_year:{from_year}-2026,has_doi:true"
                + f"&sort=cited_by_count:desc&per-page={min(n, 50)}")
@@ -266,16 +274,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         if data is None:
             return self._search_crossref(query, title_terms, n, from_year)
         import a21
-        out = []
-        for w in data["results"]:
-            ab = w.get("abstract_inverted_index") or {}
-            abstract = " ".join(x for _, x in sorted((p, k) for k, ps in ab.items() for p in ps))[:350]
-            loc = w.get("best_oa_location") or {}
-            # A21: venue is the journal of publication (primary location), not the repository holding the open copy
-            pub = ((w.get("primary_location") or {}).get("source") or {}) if a21.a21_on(self) else {}
-            out.append(dict(doi=(w.get("doi") or "").replace("https://doi.org/", ""), year=w.get("publication_year"),
-                            title=w.get("title"), venue=pub.get("display_name") or (loc.get("source") or {}).get("display_name"),
-                            cites=w.get("cited_by_count"), has_pdf=bool(loc.get("pdf_url")), abstract=abstract))
+        out = literature_search.openalex_rows(data["results"], primary_venue=a21.a21_on(self))
         return json.dumps(drop_holdout(getattr(self, "holdout", None), out), ensure_ascii=False)
 
     def _search_crossref(self, query, title_terms, n, from_year):
@@ -284,15 +283,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                + f"&filter=from-pub-date:{from_year},type:journal-article&rows={min(n, 50)}"
                + "&select=DOI,title,issued,container-title,is-referenced-by-count,abstract")
         data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "catalysis-research-agent"}), timeout=60))
-        out = []
-        for w in data["message"]["items"]:
-            title = (w.get("title") or [""])[0]
-            if not all(t.lower()[:6] in title.lower() for t in title_terms.split()):
-                continue
-            ab = re.sub(r"<[^>]+>", " ", w.get("abstract") or "")[:350]
-            out.append(dict(doi=w["DOI"].lower(), year=(w.get("issued", {}).get("date-parts") or [[None]])[0][0], title=title,
-                            venue=(w.get("container-title") or [""])[0], cites=w.get("is-referenced-by-count"), has_pdf=None,
-                            abstract=ab))
+        out = [r for r in literature_search.crossref_rows(data["message"]["items"])
+               if all(t.lower()[:6] in r["title"].lower() for t in title_terms.split())]
         self.log({"search_fallback": "crossref", "n": len(out)})
         return json.dumps(drop_holdout(getattr(self, "holdout", None), out), ensure_ascii=False)
 
@@ -349,6 +341,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         import paper_library
         from build_mode import a20_on
         a20 = a20_on(self)
+        titles = {}
+        candidates = self.ws / "candidates.csv"
+        if development_gate.a29_on(self) and candidates.is_file():
+            with candidates.open(encoding="utf-8", newline="") as f:
+                titles = {r["doi"].lower(): r["title"] for r in csv.DictReader(f)}
         res, failed, todo = {}, [], []
         for doi in dois:
             dst = self.ws / "pdf" / (re.sub(r"[^A-Za-z0-9]+", "_", doi)[:60] + ".pdf")
@@ -359,7 +356,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             elif a20 and (pub := paper_library.user_download_publisher(doi)):
                 # A20 (user 2026-11-26): no automated download from publishers with a bot check; a copy already on
                 # this machine is used, otherwise the DOI is listed for the user and the agent chooses another paper
-                title = self._title(doi)
+                title = titles.get(doi.lower()) or self._title(doi)
                 if paper_library.find_local(doi, title) and paper_library.get_pdf(doi, dst):
                     res[doi] = dict(doi=doi, status="ok", file=dst.name, route="local copy")
                 else:
@@ -367,7 +364,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     res[doi] = dict(doi=doi, status="user_download", publisher=pub,
                                     note=f"{pub} blocks automated downloads; listed for the user (not available in "
                                          "this run): choose another paper")
-            elif a20 and paper_library.find_local(doi, self._title(doi)) and paper_library.get_pdf(doi, dst):
+            elif a20 and paper_library.find_local(doi, titles.get(doi.lower()) or self._title(doi)) and paper_library.get_pdf(doi, dst):
                 res[doi] = dict(doi=doi, status="ok", file=dst.name, route="local copy")
             else:
                 todo.append(doi)

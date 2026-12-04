@@ -38,7 +38,7 @@ Rules: never invent numbers or sources. Keep tool outputs small. Budget about {m
 FULL_TOOLS = [
     {"type": "web_search"},
     {"type": "function", "name": "search_papers", "strict": True,
-     "description": "OpenAlex search of open-access articles; appends to candidates.csv. Returns doi, year, title, venue, citations, has_pdf, short abstract.",
+     "description": "Find article candidates, including eligible verified local PDFs, and append metadata to candidates.csv. Returns DOI, title, year, citations and PDF availability.",
      "parameters": {"type": "object", "additionalProperties": False, "required": ["query", "title_terms", "n", "from_year"],
                     "properties": {"query": {"type": "string"}, "title_terms": {"type": "string"}, "n": {"type": "integer"},
                                    "from_year": {"type": "integer"}}}},
@@ -94,16 +94,19 @@ class FullMixin:
         p = self.ws / "candidates.csv"
         have = set()
         if p.exists():
-            have = {r["doi"] for r in csv.DictReader(open(p, encoding="utf-8"))}
+            with p.open(encoding="utf-8", newline="") as f:
+                have = {r["doi"] for r in csv.DictReader(f)}
         new = [r for r in out if r["doi"] and r["doi"] not in have]
         with open(p, "a", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, ["doi", "year", "title", "venue", "cites", "has_pdf", "abstract", "screened", "include", "confidence", "reason"])
-            if not have:
+            if f.tell() == 0:
                 w.writeheader()
             for r in new:
                 w.writerow(dict(r, screened="", include="", confidence="", reason=""))
         short = [dict(doi=r["doi"], year=r["year"], title=(r["title"] or "")[:110], cites=r["cites"], has_pdf=r["has_pdf"]) for r in out]
         res = dict(new=len(new), total_candidates=len(have) + len(new), results=short[:40])
+        if hasattr(self, "paper_search_status"):
+            res["search_status"] = self.paper_search_status
         import a22
         if getattr(self, "build", None) and a22.a22_on(self):     # A22: shared literature pool of this reaction
             import a22_select
@@ -112,7 +115,11 @@ class FullMixin:
 
     def f_screen_papers(self, criteria):
         p = self.ws / "candidates.csv"
-        rows = list(csv.DictReader(open(p, encoding="utf-8")))
+        with p.open(encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        if not rows:
+            return json.dumps(dict(screened_now=0, included_total=0, included=[],
+                                   note="The candidate table is empty. Check search_status and try another literature query."))
         todo = [r for r in rows if not r["screened"]]
         schema = {"type": "object", "additionalProperties": False, "required": ["items"],
                   "properties": {"items": {"type": "array", "items": {"type": "object", "additionalProperties": False,
