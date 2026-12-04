@@ -46,7 +46,8 @@ def check_basis(path):
         try:
             evidence(ev, value)
         except (ValueError, TypeError, KeyError, AttributeError) as exc:
-            evidence_errors.append(f"basis: {field}: {exc}")
+            import a32
+            evidence_errors.append(f"basis: {field}: {exc}" + a32.task_card_hint(field))
 
     try:
         try:

@@ -122,6 +122,7 @@ import a18_state  # noqa: E402
 import a19  # noqa: E402
 import a25  # noqa: E402
 import a274  # noqa: E402
+import a32  # noqa: E402
 import development_gate  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 NUS_FETCH_TIMEOUT_S = 900
@@ -751,6 +752,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     allowed = set(allowed) | {"list_modules", "describe_module", "query_knowledge"}
                 if allowed is not None and a274.on(self):
                     allowed = set(allowed) | a274.ALWAYS              # A27.4: draw_bfd in every stage
+                if allowed is not None and a32.on(self):
+                    allowed = set(allowed) | {"query_knowledge"}      # A32: read-only knowledge base in every stage
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                     if guided:

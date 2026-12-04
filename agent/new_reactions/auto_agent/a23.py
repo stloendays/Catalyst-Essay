@@ -21,6 +21,8 @@ import json
 from contextvars import ContextVar
 from pathlib import Path
 
+import a32
+
 A23 = "A23"
 FURNACE_DUTY_AMENDMENT = "A23.1"
 HERE = Path(__file__).resolve().parent
@@ -113,7 +115,9 @@ def wrap_model(m, ws):
                     closure["fresh_feed"] = fresh_feed.account(out["physics"]["boundary"], prices, m.PARAMS, feed_params)
                 if physical_routing:
                     a26.apply(closure, suppressed, out["physics"], flowsheet, feeds,
-                              named_reactor=version >= development_gate.A276)
+                              named_reactor=version >= development_gate.A276,
+                              reactants=(a32.reactants(m.REACTION)          # A32: reactants only
+                                         if development_gate.at_least(version, 32) else None))
             evaluated_capacity = getattr(m, "_comparison_capacity_t_per_y", None) or cap
             result = equipment_auto.account(out, ws, hours, evaluated_capacity, calls, furnace_duty=furnace_duty,
                                             engineering=closure, suppressed=suppressed, size_knockout=physical_routing)

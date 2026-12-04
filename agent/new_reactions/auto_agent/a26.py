@@ -84,8 +84,9 @@ def fuel_source_balance(physics, flowsheet, fuel):
     return sorted(checked)
 
 
-def feed_routes(physics, flowsheet, feeds):
-    """Check pressure for each fresh species on its own physical route to the reactor."""
+def feed_routes(physics, flowsheet, feeds, reactants=None):
+    """Check pressure for each fresh species on its own physical route to the reactor. From A32 only the reactants
+    (species the reaction consumes) are checked: combustion air and fuel feed a heater, never the reactor."""
     units = {u["name"]: u for u in physics["units"]}
     reactor_names = {name for name, u in units.items() if u.get("type") == "reactor"}
     if not reactor_names or not feeds:
@@ -97,6 +98,8 @@ def feed_routes(physics, flowsheet, feeds):
     inflow = (physics.get("boundary") or {}).get("in_t_per_t", {})
     results = {}
     for species, (feed_pressure, _) in feeds.items():
+        if reactants is not None and species not in reactants:
+            continue
         if inflow.get(species, 0) <= 0 or feed_pressure * (1 + PRESSURE_TOL) >= reactor_pressure:
             continue
         arcs = defaultdict(list)
@@ -191,14 +194,14 @@ def heat_supply(physics, reaction, suppressed, named_reactor=True):
     return supplied
 
 
-def apply(result, suppressed, physics, flowsheet, feeds, named_reactor=True):
+def apply(result, suppressed, physics, flowsheet, feeds, named_reactor=True, reactants=None):
     failures = result["failures"]
     for label, name, check in (
         ("fuel material routing", "fuel_sources_checked",
          lambda: fuel_source_balance(physics, flowsheet, result.get("fuel") or {"used_GJ_per_t": {}})),
         ("thermal routing", "reactor_supplied_GJ_per_t",
          lambda: heat_supply(physics, result.get("reaction"), suppressed, named_reactor)),
-        ("feed pressure routing", "fresh_feed_routes", lambda: feed_routes(physics, flowsheet, feeds)),
+        ("feed pressure routing", "fresh_feed_routes", lambda: feed_routes(physics, flowsheet, feeds, reactants)),
     ):
         try:
             result[name] = check()

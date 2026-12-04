@@ -653,7 +653,7 @@ def t6_wiring():
     assert not a21.a21_on(types.SimpleNamespace(amendment="A21", build_version="V2-flowsheet-physics"))
     assert "getattr(self, \"amendment\", \"\") >= \"A21\"" not in src and "a21.a21_on(self)" in src
     # A20 and earlier: search venue and stage tools as before
-    assert "if a21.a21_on(self) else {}" in src
+    assert "primary_venue=a21.a21_on(self)" in src        # A31 refactor: the venue filter takes the switch itself
     import lean_chem
     assert "list_modules" not in lean_chem.stage_allowed("search", hybrid=True)
     import runner as rn

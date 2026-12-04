@@ -170,6 +170,9 @@ def correct_record(h, paper, idx, field, value, unit, kind, location, reason):
     recs = d.get("records", [])
     if not isinstance(idx, int) or not 0 <= idx < len(recs):
         return f"refused: idx must be 0..{len(recs) - 1}"
+    import a32
+    if a32.on(h):
+        field = a32.RECORD_ALIASES.get(field, field)   # A32: record field names (X, P_bar, T_K, S, y_key)
     if field not in CORRECTABLE:
         return f"refused: field must be one of {list(CORRECTABLE)}"
     if kind not in CORRECTION_KINDS:

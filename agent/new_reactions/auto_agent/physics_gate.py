@@ -310,7 +310,9 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
     def check(label, fn):
         try:
             fn()
-        except (KeyError, TypeError, ValueError, AttributeError, ZeroDivisionError, OverflowError) as e:
+        except KeyError as e:
+            failures.append(f"{label}: missing field {e} (every unit in physics.units carries it; 0 when the unit has none)")
+        except (TypeError, ValueError, AttributeError, ZeroDivisionError, OverflowError) as e:
             failures.append(f"{label}: {e}")
 
     def require(condition, message):
@@ -559,7 +561,9 @@ def ledger_checks(units, out, basis, failures):
     def check(label, fn):
         try:
             fn()
-        except (KeyError, TypeError, ValueError, AttributeError, ZeroDivisionError, OverflowError) as e:
+        except KeyError as e:
+            failures.append(f"{label}: missing field {e} (every unit in physics.units carries it; 0 when the unit has none)")
+        except (TypeError, ValueError, AttributeError, ZeroDivisionError, OverflowError) as e:
             failures.append(f"{label}: {e}")
 
     def require(condition, message):

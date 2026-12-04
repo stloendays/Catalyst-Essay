@@ -57,8 +57,42 @@ def api_card(root: Path = HERE, libraries=LIBRARIES) -> str:
         if not defs:
             continue
         lines.append(f"[{lib[:-3]}]")
-        lines += [f"  {sig}" + (f" - {first[:70]}" if first else "") for n, sig, first, _ in defs if n not in CARD_SKIP]
+        lines += [f"  {_card_sig(sig)}" + (f" - {first[:70]}" if first else "") for n, sig, first, _ in defs
+                  if n not in CARD_SKIP]
     return "\n".join(lines)
+
+
+def _card_sig(sig):
+    """Signature for the card: parameter names with their default values dropped (lookup_api shows them); keeps the
+    card inside its 7000-character budget as the library grows."""
+    head, _, rest = sig.partition("(")
+    body = rest[:-1] if rest.endswith(")") else rest
+    args, depth, cur, skip, quote = [], 0, "", False, None
+    for ch in body:
+        if quote:
+            quote = None if ch == quote else quote
+            if not skip:
+                cur += ch
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur.strip())
+            cur, skip = "", False
+            continue
+        if ch == "=" and depth == 0:
+            skip = True
+            cur += "="
+            continue
+        if not skip:
+            cur += ch
+    if cur.strip():
+        args.append(cur.strip())
+    return f"{head}({', '.join(args)})"
 
 
 def lookup_api(name: str, root: Path = HERE, libraries=LIBRARIES) -> str:

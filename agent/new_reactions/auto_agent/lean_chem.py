@@ -27,6 +27,9 @@ def enabled(h):
 
 def read_file(h, path, start, n, force=False):
     p = h.path(path)
+    import a32
+    if a32.on(h) and not p.exists():
+        return "ERROR " + a32.missing_file(h.ws, path)       # A32: name the files that do exist
     raw = p.read_bytes()
     sha = hashlib.sha256(raw).hexdigest()
     fresh = a25.enabled(h)

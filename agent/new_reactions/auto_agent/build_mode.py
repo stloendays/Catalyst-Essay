@@ -80,6 +80,7 @@ import a21
 import a25
 import a27
 import a274
+import a32
 import development_gate
 import sensitivity_decision
 import correlations
@@ -1042,6 +1043,7 @@ class BuildMixin:
             except Exception as exc:
                 atomic_contract = {}
                 fails.setdefault('interfaces', []).append('atomic interface data: '+str(exc))
+        inventory_groups = {}                         # A32: (inventory, conversion) -> {catalyst: rate}
         for i, rec in enumerate([None] + recs):
             try:
                 out = ref if rec is None else m.plant_cost(rec)
@@ -1079,6 +1081,10 @@ class BuildMixin:
                     v = out["balances"].get(k)
                     if v is None or not math.isfinite(v) or v < 0:
                         fails.setdefault("balances_fields", []).append(f"{tag}: {k}")
+                if rec is not None and a32.on(self):
+                    cats = inventory_groups.setdefault(a32.inventory_key(out), {})
+                    key = f"{rec['paper']}|{str(rec.get('catalyst', '')).lower()}"
+                    cats[key] = max(cats.get(key, 0.0), float(rec.get("r") or 0.0))
                 if rec is not None and i <= 40:          # perturbation checks on the first 40 records (time)
                     up = m.plant_cost(dict(rec, S=min(1.0, rec["S"] + 0.05)))
                     if up["cost_usd_per_t"] > c * (1 + 1e-6):
@@ -1091,6 +1097,7 @@ class BuildMixin:
                             fails["monotone_selectivity"].append(tag)
                     if m.plant_cost(dict(rec, r=rec["r"] * 2))["cost_usd_per_t"] > c * (1 + 1e-6):
                         fails["monotone_activity"].append(tag)
+
                     if abs(m.plant_cost(dict(rec))["cost_usd_per_t"] - c) > 1e-9 * c:
                         fails["deterministic"].append(tag)
             except Exception as e:  # noqa: BLE001
@@ -1165,6 +1172,8 @@ class BuildMixin:
                 impact_summary = a22_impact.summary(self.ws)
             except Exception as e:  # noqa: BLE001
                 fails["impact_map"] = [f"{type(e).__name__}: {str(e)[:200]}"]
+        if a32.on(self):
+            fails["inventory_saturation"] = a32.saturation_failures(inventory_groups)
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
