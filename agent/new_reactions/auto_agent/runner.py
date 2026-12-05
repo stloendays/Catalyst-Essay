@@ -583,6 +583,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             if a274.on(self):                      # A27.4: block flow diagram, finish reruns deterministic tools
                 tools = tools + a274.TOOLS
                 instructions += a274.PROMPT
+            import a33
+            if a33.on(self):                       # A33: internal fuel first, reactant loss, report numbers
+                instructions += a33.PROMPT
             from build_mode import a20_on
             if a20_on(self):                       # A20: fixed review, grading by cost impact
                 import a20

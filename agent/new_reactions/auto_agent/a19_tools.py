@@ -80,6 +80,8 @@ def file_numbers(ws):
         cost, parts = ref.get("cost"), ref.get("parts") or {}
         if isinstance(cost, (int, float)) and cost:
             pool += [v / cost for v in parts.values() if isinstance(v, (int, float))]
+    import a33
+    pool += a33.harness_report_numbers(ws)      # A33: derived values the harness prints in report.md
     return sorted(set(pool))
 
 

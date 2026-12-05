@@ -280,6 +280,14 @@ CHECK_HINTS = {
     "inventory_saturation": _h("reactor catalyst_kg and operating.per_pass_conversion per catalyst",
                                "catalysts of different activity get different inventories or conversions",
                             "catalyst_kg = production / (rate * utilization), no min/max clamp on the inventory"),
+    "internal_fuel_first": _h("reference physics: boundary out_t_per_t, units internal_fuel_GJ_per_t / purchased fuel / "
+                                "electric heating duty",
+                                "no fuel value leaves unburned while process heat is bought",
+                                "f = unitops.fired_heater(duty, internal_fuel_available_GJ_per_t=unitops.stream_lhv(tail_gas)); "
+                                "the tail gas goes to the heater, not to the boundary"),
+    "reactant_loss": _h("reference physics: boundary in_t_per_t and out_t_per_t of each reactant",
+                         "at most 10 % of each fresh reactant leaves unreacted",
+                         "purge_fraction as a design variable in optimize_design; recycle = (1 - purge) x unreacted"),
     "monotone_activity": _h("plant_cost(rec) with rec['r'] x 2", "cost must not increase when activity doubles",
                             "activity must lower catalyst mass / reactor size, not raise any cost term"),
     "deterministic": _h("plant_cost(rec)", "the same input gives the same cost", "no random numbers, no global state changed between calls"),

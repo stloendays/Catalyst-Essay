@@ -31,7 +31,7 @@ def fired_plant():
 
 class A32(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(gate.VERSION, a32.VERSION)
+        self.assertTrue(gate.at_least(gate.VERSION, 32))
         self.assertTrue(a32.on(SimpleNamespace(amendment="A32")))
         self.assertFalse(a32.on(SimpleNamespace(amendment="A31")))
 

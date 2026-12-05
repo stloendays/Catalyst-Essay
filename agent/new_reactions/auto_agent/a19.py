@@ -293,7 +293,9 @@ def fill_report(h, field, text):
     out = dict(field=field, characters=len(text), still_empty=empty_fields(h.ws))
     if bad:
         out["numbers_not_in_result_files"] = bad
-        out["note"] = ("use the numbers in report.md / the result files (percent, K/degC and 10^3k prefixes are "
+        import a33
+        out["note"] = (a33.NUMBER_NOTE if a33.on(h) else
+                       "use the numbers in report.md / the result files (percent, K/degC and 10^3k prefixes are "
                        "matched); rewrite the field, or the report lists these numbers and finish is refused")
     return json.dumps(out, ensure_ascii=False)
 

@@ -81,6 +81,7 @@ import a25
 import a27
 import a274
 import a32
+import a33
 import development_gate
 import sensitivity_decision
 import correlations
@@ -1174,6 +1175,12 @@ class BuildMixin:
                 fails["impact_map"] = [f"{type(e).__name__}: {str(e)[:200]}"]
         if a32.on(self):
             fails["inventory_saturation"] = a32.saturation_failures(inventory_groups)
+        if a33.on(self):                              # A33: internal fuel first, reactants not purged away
+            try:
+                for k, v in a33.reference_failures(ref, getattr(m, "REACTION", {})).items():
+                    fails[k] = v
+            except Exception as e:  # noqa: BLE001
+                fails["a33"] = [f"A33 reference checks could not run: {type(e).__name__}: {str(e)[:200]}"]
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
@@ -1282,9 +1289,10 @@ class BuildMixin:
                     pass
         tot = sum(attr.values()) or 1
         el = {}
-        for name, mod in (("+1 pt selectivity", dict(S=min(1.0, base["S"] + 0.01))), ("activity x2", dict(r=base["r"] * 2))):
-            try:
-                out = m.plant_cost(dict(base, **mod))
+        for name, field, step in (("+1 pt selectivity", "S", lambda v: min(1.0, v + 0.01)),
+                                  ("activity x2", "r", lambda v: v * 2)):
+            try:                                       # A33: a record read from records.csv holds strings
+                out = m.plant_cost(dict(base, **{field: step(float(base[field]))}))
                 if fresh:
                     a25.engineering_costed(out)
                 el[name] = out["cost_usd_per_t"] - c_base
