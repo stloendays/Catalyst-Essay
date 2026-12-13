@@ -208,8 +208,8 @@ def thermal_owners(physics, reaction_result):
     return suppressed
 
 
-def catalyst_cost(physics, rec, params, prices):
-    """Price contained metal once at declared wt percent and retain missing-value assumptions."""
+def catalyst_cost(physics, rec, params, prices, *, fixed_prices=False):
+    """Price each element once at its wt percent. Preserve older builds' price assumptions on replay."""
     replacement = _number(physics["catalyst_replacement_kg_per_t"], 0)
     if "components" not in rec:
         raise ValueError("catalyst record must include components as [element, wt_pct or null] pairs")
@@ -233,6 +233,9 @@ def catalyst_cost(physics, rec, params, prices):
             cost = 0.0
         elif entry is not None:
             cost = _table_price(entry, key)
+        elif fixed_prices:
+            raise ValueError(f"{key} absent from prices.json; flag the missing element for table review. "
+                             "Do not substitute another item or change the composition.")
         elif assumption_key in params:
             cost = _number(params[assumption_key], positive=True)
         else:
@@ -255,7 +258,7 @@ def _table_price(entry, key):
     return _number(entry["value"], 0)
 
 
-def diagnose(out, reaction, rec, params, prices, flowsheet):
+def diagnose(out, reaction, rec, params, prices, flowsheet, *, fixed_prices=False):
     """Keep independently diagnosed failures visible in check_model, without losing other checks."""
     physics = out["physics"]
     result = {"failures": []}
@@ -277,12 +280,22 @@ def diagnose(out, reaction, rec, params, prices, flowsheet):
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         result["failures"].append(f"thermal services: {exc}")
     try:
-        result["catalyst"] = catalyst_cost(physics, rec, params, prices)
+        result["catalyst"] = catalyst_cost(physics, rec, params, prices, fixed_prices=fixed_prices)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         result["failures"].append(f"catalyst price: {exc}")
     return result, suppressed
 
 
+LEGACY_PRICING = """  For missing loading or an unpriced element use a bounded, sourced assumption in PARAMS/sources.csv under
+  catalyst.assumed_loading_wt_pct.<element>, catalyst.default_loading_wt_pct or
+  catalyst.assumed_price_usd_per_kg.<element>. Include reference()['record'] when reference() builds its own output.
+"""
+FIXED_PRICING = """  For missing loading use a bounded, sourced assumption in PARAMS/sources.csv under
+  catalyst.assumed_loading_wt_pct.<element> or catalyst.default_loading_wt_pct.
+  Use prices.json metal_<element> for contained elements. Flag missing keys. Never substitute a support charge,
+  change the composition or set a price.
+  Include reference()['record'] when reference() builds its own output.
+"""
 PROMPT = """
 A24 engineering checks on reference() and plant_cost(rec):
 - physics.reactor: give inlet_kmol_per_t and outlet_kmol_per_t as species maps. reaction_paths is a list of
@@ -305,10 +318,7 @@ A24 engineering checks on reference() and plant_cost(rec):
   including equal-sized ones, get different IDs. Report refrigeration where it consumes power.
 - Return physics.catalyst_replacement_kg_per_t and keep record.components as [element, wt_pct or null]; 1 means
   1 wt%, and 0.2 means 0.2 wt%. The harness uses the complete fixed USD/kg table and recalculates parts.catalyst.
-  For missing loading or an unpriced element use a bounded, sourced assumption in PARAMS/sources.csv under
-  catalyst.assumed_loading_wt_pct.<element>, catalyst.default_loading_wt_pct or
-  catalyst.assumed_price_usd_per_kg.<element>. Include reference()['record'] when reference() builds its own output.
-- Return effective product_recovery in operating, based on recovered product divided by gross product formed.
+""" + LEGACY_PRICING + """- Return effective product_recovery in operating, based on recovered product divided by gross product formed.
 - With the atomic layer enabled, declare ATOMIC.rate_source with method 'mkm_steady_state' or
   'analytical_approximation' and a basis explaining the rate actually used for the descriptor sweep.
 """

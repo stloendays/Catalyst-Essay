@@ -1736,7 +1736,15 @@ class BuildMixin:
             from .atomic_layer import three_optima
         except ImportError:
             from atomic_layer import three_optima
-        return json.dumps(three_optima(self), default=str)
+        result = three_optima(self)
+        if "descriptor_support" in result:
+            # Keep the full row-level evidence on disk. Show the scientific result before the tool output limit.
+            result = {"descriptor_support": result["descriptor_support"],
+                      "atom_to_plant_attribution": result["atom_to_plant_attribution"],
+                      "details": "three_optima.json contains per-record mappings, exclusions and per-paper leaders.",
+                      **{k: v for k, v in result.items() if k not in
+                         ("lab_to_descriptor", "mapping_exclusions", "laboratory_best_per_paper")}}
+        return json.dumps(result, default=str)
 
 
 PRICE_UNIT = re.compile(r"usd\s*(\d{4}\s*)?/\s*(t|tonne|kg|gj|mwh|kwh|mmbtu|m3|nm3|scm)\b", re.I)
@@ -1848,12 +1856,23 @@ def parse_equation(text):
 
 def price_failures(ws):
     """Every price-type sources.csv row must quote the fixed price table (user 2026-11-13: AI cites, never sets prices)."""
+    import a23
+    fixed_prices = a35.revision_351(a23.stamp(ws))
     table = json.loads((Path(ws) / "prices.json").read_text(encoding="utf-8"))["prices"]
     out = []
     with (Path(ws) / "sources.csv").open(encoding="utf-8") as fh:
         for row in csv.DictReader(fh):
             typ = (row.get("type") or "").strip().lower()
             is_price = bool(PRICE_UNIT.search(row.get("unit") or ""))
+            if fixed_prices:
+                param = (row.get("parameter") or "").strip()
+                match = re.fullmatch(r"(?:catalyst\.assumed_price_usd_per_kg\.|price\.metal_)([A-Z][a-z]?)", param)
+                if match:
+                    expected = "metal_" + match[1]
+                    actual = (row.get("source") or "").strip().removeprefix("prices.json:")
+                    if typ != "price_table" or actual != expected:
+                        out.append(f"{param}: only prices.json:{expected} can price this element")
+                        continue
             if typ == "price_table":
                 key = (row.get("source") or "").strip().removeprefix("prices.json:")
                 if key not in table:

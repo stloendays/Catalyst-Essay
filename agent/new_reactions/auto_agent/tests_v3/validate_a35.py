@@ -1,5 +1,7 @@
 """Offline A35 development and failure reproductions."""
+import json
 from pathlib import Path
+import tempfile
 import sys
 from types import SimpleNamespace
 import unittest
@@ -134,6 +136,109 @@ class Checks(unittest.TestCase):
             a26.fuel_source_balance({"units": [split]}, flows, {"used_GJ_per_t": {"tail": 1.}})
         for term in ("gas", "unexpected", "H2", "tail"):
             self.assertIn(term, str(error.exception))
+
+    def test_fixed_element_pricing(self):
+        import a17_tools
+        import a24
+        file = Path(__file__).resolve().parents[1] / "prices.json"
+        prices = json.loads(file.read_text(encoding="utf-8"))["prices"]
+        for term, key in (("phosphorus", "metal_P"), ("P", "metal_P"), ("germanium", "metal_Ge"), ("Ge", "metal_Ge")):
+            self.assertIn("prices.json:" + key, a17_tools.lookup_price(term, file))
+        for el, expected in (("Na", .15 * 105.988 / 45.98), ("Li", 9 * 73.888 / 13.88),
+                             ("Sr", 12_296_940 / 6_030_620 * 147.628 / 87.62),
+                             ("Cs", 120 * 325.818 / (265.81 * .99)), ("C", 420_944_860 / 186_422_000)):
+            self.assertAlmostEqual(prices["metal_" + el]["value"], expected)
+            self.assertIn("prices.json:metal_" + el, a17_tools.lookup_price(el, file))
+        p = 28_769_150 / 7_444_890
+        replacement = {"catalyst_replacement_kg_per_t": 2.0}
+        rec = {"components": [["P", 2.1], ["Ge", 0.44], ["Xx", 0.0]]}
+        params = {"catalyst.assumed_price_usd_per_kg.Xx": 20}
+        cost = a24.catalyst_cost(replacement, rec, params, prices, fixed_prices=True)
+        self.assertAlmostEqual(cost["usd_per_t_product"], 2 * (20 + .021 * p + .0044 * 4100))
+        rec = {"components": [["Xx", 1.0]]}
+        with self.assertRaisesRegex(ValueError, "metal_Xx absent"):
+            a24.catalyst_cost(replacement, rec, params, prices, fixed_prices=True)
+        self.assertAlmostEqual(a24.catalyst_cost(replacement, rec, params, prices)["usd_per_kg_catalyst"], 20.2)
+
+    def test_element_source_bound_to_exact_key(self):
+        import a23
+        import build_mode
+        self.assertFalse(a35.revision_351("A35"))
+        self.assertTrue(a35.revision_351("A35.1"))
+        self.assertTrue(a35.revision_351("A36"))
+        self.assertNotIn("assumed_price_usd_per_kg", a23.install(SimpleNamespace(amendment="A35.1")))
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            (ws / "prices.json").write_bytes((Path(__file__).resolve().parents[1] / "prices.json").read_bytes())
+            header = "parameter,value,unit,type,source\n"
+            stamp = ws / "build_version.json"
+            for param in ("catalyst.assumed_price_usd_per_kg.Ge", "price.metal_Ge"):
+                stamp.write_text('{"amendment":"A35"}')
+                csv_file = ws / "sources.csv"
+                csv_file.write_text(header + param + ",20,USD/kg,price_table,prices.json:catalyst_support_and_manufacturing")
+                self.assertEqual(build_mode.price_failures(ws), [])
+                stamp.write_text('{"amendment":"A35.1"}')
+                self.assertIn("prices.json:metal_Ge", build_mode.price_failures(ws)[0])
+                csv_file.write_text(header + param + ",4100,USD/kg,price_table,prices.json:metal_Ge")
+                self.assertEqual(build_mode.price_failures(ws), [])
+
+    def test_declared_heater_and_adsorption_capital(self):
+        import equipment_auto as ea
+        def kinds(u, current=True):
+            return [i["kind"] for i in ea.unit_items(u, 4.125, declared_services=current)]
+        heater = dict(name="trim", type="other", boundary_role="utilities", service="heating",
+                      heat_duty_GJ_per_t=11.73, electricity_GJ_per_t=11.97)
+        self.assertEqual(kinds(heater, False), ["heat_exchanger"])
+        self.assertEqual(kinds(heater), ["fired_heater"])
+        self.assertEqual(kinds(heater), kinds(dict(heater, boundary_role="reaction")))
+        self.assertEqual(kinds(dict(heater, electricity_GJ_per_t=.2)), ["heat_exchanger"])
+        self.assertEqual(kinds(dict(heater, heat_duty_GJ_per_t=0)), [])
+        sep = dict(name="product PSA", type="separation", stages=8, energy_method="unitops.separator_energy",
+                   feed={"kmol_per_t": 754, "P_bar": 20}, outlets=[{}, {}])
+        self.assertIn("trays", kinds(sep, False))
+        self.assertEqual(kinds(sep), kinds(dict(sep, stages=None)))
+        self.assertTrue(kinds(sep) and set(kinds(sep)) == {"vessel_vertical"})
+        self.assertEqual(kinds(dict(sep, name="purifier", computed_by=["unitops.psa_energy"])), kinds(sep))
+        self.assertIn("trays", kinds(dict(sep, name="light ends column")))
+        self.assertIn("trays", kinds(dict(sep, name="PSA feed distillation", reflux_ratio=1.0)))
+
+    def test_descriptor_coverage_counts_solutions_only(self):
+        import atomic_layer as al
+        import numpy as np
+        grid = np.linspace(-1, 1, 201)
+        a = SimpleNamespace(DESCRIPTORS={"X": {"value": -.5}}, rate_from_descriptor=lambda d, rec: 2-d*d)
+        rows = [al.effective_descriptor(a, grid, dict(catalyst="toy", r=r), "X") for r in (1.25, 2., 4., .5)]
+        rankings = [(1, 1, 1), (2, 3, -1), (5, 4, 4), (3, 9, 2)]
+        report = al.descriptor_support(rows, [{}], rankings, rows[2])
+        self.assertEqual([report[k] for k in ("usable", "attempted", "matched", "above_peak",
+                          "no_root_on_selected_branch", "no_metal_descriptor")], [5, 4, 2, 1, 1, 1])
+        self.assertEqual(report["reference_multiplier"], 2)
+        self.assertEqual(report["pairwise_matched_only"]["lab_vs_industrial"]["disagreements"], 1)
+        self.assertEqual(report["pairwise_matched_only"]["atomic_vs_lab"]["denominator"], 1)
+        empty = al.descriptor_support(rows[2:], [], rankings[2:], rows[3])
+        self.assertEqual(empty["pairwise_matched_only"]["atomic_vs_lab"]["denominator"], 0)
+
+    def test_traced_inventory_uses_kg_per_h(self):
+        import equipment_auto as ea
+        import model_isolation as mi
+        import unitops_equipment as ue
+        calc = mi._traced("catalyst_inventory", ue.catalyst_inventory)
+        def validate(production, rate, gross=1.0, scaled=1.0):
+            mi.start_trace()
+            try:
+                result = calc(production, rate, 0.8)
+            finally:
+                calls = mi.stop_trace()
+            units = [dict(type="reactor", catalyst_kg=result["catalyst_kg"] * scaled)]
+            engineering = dict(failures=[], reaction={"gross_product_t_per_t": gross})
+            ea.inventory_balance(calls, units, 12.5, engineering)
+            self.assertEqual(ea.trace_audit(calls, units, 12.5), ([], []))
+            return engineering["failures"]
+        self.assertFalse(validate(12500, 2))
+        self.assertFalse(validate(15000, 2, 1.2))
+        self.assertIn("12500", validate(12.5, 2)[0])
+        self.assertTrue(validate(12.5 / 2, 0.8))
+        self.assertFalse(validate(12.5, 2, scaled=1000))
 
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))

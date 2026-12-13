@@ -135,7 +135,7 @@ def missing_fields(u):
     return need.get(kind, "heat_duty_GJ_per_t (or duty_GJ_per_t)")
 
 
-def size_unit(u, t_per_h):
+def size_unit(u, t_per_h, *, adsorber=False):
     """[(turton kind, size, pressure_barg, diameter)] for one physics unit; [] when it carries no own equipment."""
     typ = str(u.get("type", "")).lower()
     name = str(u.get("name", "")).lower()
@@ -172,7 +172,9 @@ def size_unit(u, t_per_h):
         if q <= 0:
             return []
         Pg = max(0.0, Pf - 1.01325)
-        if u.get("stages") or any(w in name for w in COLUMN_WORDS):
+        # Adsorption cycle steps are not equilibrium trays. Keep the existing
+        # gas separation vessel proxy even when the cycle reports a stage count.
+        if not adsorber and (u.get("stages") or any(w in name for w in COLUMN_WORDS)):
             stages = _num(u.get("stages"))
             if stages <= 0:
                 return []

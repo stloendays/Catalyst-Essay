@@ -32,11 +32,46 @@ P = {
 for el, v in metals.items():
     P[f"metal_{el}"] = dict(value=float(v), unit="USD/kg", low=0.5 * float(v), high=2.0 * float(v),
                             source=metal_src + " (per kg contained element)")
+# Convert each carbonate's quoted mass to the mass of its contained element.
+def carbonate_price(usd_per_kg, element_mass, count, purity=1.0):
+    return usd_per_kg * (element_mass * count + 12.011 + 3 * 15.999) / (element_mass * count * purity)
+
+
+# Additional fixed contained-element proxies use the same vintage and sensitivity
+# convention as the USGS MCS 2026 additions. Keep the hand-model inputs intact.
+for element, value, source in (
+    ("C", 420_944_860 / 186_422_000,
+     "World Bank WITS / UN Comtrade, US carbon imports HS 280300, 2025: 420,944.86 thousand USD / 186,422,000 kg. "
+     "Bulk carbon unit value per kg C. https://wits.worldbank.org/trade/comtrade/en/country/USA/year/2025/tradeflow/Imports/partner/ALL/product/280300"),
+    ("Na", carbonate_price(150 / 1000, 22.990, 2),
+     "USGS MCS 2026 Soda Ash, 2025 estimate, 150 USD/t Na2CO3 FOB mine or plant, converted to USD/kg Na. "
+     "https://pubs.usgs.gov/periodicals/mcs2026/mcs2026.pdf#page=178"),
+    ("Li", carbonate_price(9000 / 1000, 6.94, 2),
+     "USGS MCS 2026 Lithium, 2025 estimate, 9,000 USD/t battery grade Li2CO3, converted to USD/kg Li. "
+     "https://pubs.usgs.gov/periodicals/mcs2026/mcs2026.pdf#page=122"),
+    ("Cs", carbonate_price(120, 132.905, 2, purity=0.99),
+     "PMET April 2026 p.18 quoting the February 2025 price point, 120 USD/kg 99% Cs2CO3 ex-works China, "
+     "converted to USD/kg Cs. A spot proxy, not an annual average. "
+     "https://www.pmet.ca/wp-content/uploads/2026/02/PMET-Corporate-Presentation-April-2026.pdf#page=18"),
+    ("Sr", carbonate_price(12_296_940 / 6_030_620, 87.62, 1),
+     "World Bank WITS / UN Comtrade, US SrCO3 imports HS 283692, 2025: 12,296.94 thousand USD / 6,030,620 kg, "
+     "converted to USD/kg Sr. https://wits.worldbank.org/trade/comtrade/en/country/USA/year/2025/tradeflow/Imports/partner/ALL/product/283692"),
+    ("P", 28_769_150 / 7_444_890,
+     "World Bank WITS / UN Comtrade, US phosphorus imports (HS 280470) from world, 2025: "
+     "28,769.15 thousand USD / 7,444,890 kg. Import unit value proxy per kg elemental P. "
+     "https://wits.worldbank.org/trade/comtrade/en/country/ALL/year/2025/tradeflow/Imports/partner/WLD/product/280470"),
+    ("Ge", 4100.0,
+     "USGS Mineral Commodity Summaries 2026, Germanium, annual average germanium metal, "
+     "2025 estimate, USD/kg. https://pubs.usgs.gov/periodicals/mcs2026/mcs2026-germanium.pdf"),
+):
+    if element in metals:
+        raise ValueError(f"duplicate price for {element}")
+    P[f"metal_{element}"] = dict(value=value, unit="USD/kg", low=0.5 * value, high=2.0 * value, source=source)
 P.update({
     "capital_recovery_factor": dict(value=0.0944, unit="1/y", low=0.08, high=0.13,
                                     source="7 %/y over 20 y (Enterprise Products PDH, EPA GHG permit application 2012); range 5-12 %/y"),
     "fixed_om_fraction_of_capex": dict(value=0.04, unit="1/y", low=0.02, high=0.06, source="NCE chain assumption, 4 %/y of installed capital"),
 })
-out = {"basis": "US Gulf Coast, 2024 USD; the agent must cite these and may not set prices", "prices": P}
+out = {"basis": "US Gulf Coast, 2024 USD unless otherwise stated in source; the agent must cite these and may not set prices", "prices": P}
 (HERE / "prices.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
 print(f"written prices.json with {len(P)} prices")

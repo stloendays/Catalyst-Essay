@@ -27,8 +27,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIBRARY = ("unitops_equipment", "physics_gate", "unitops", "mkm_solver", "kinetics_fit", "correlations")
-# unit operations whose size the equipment audit compares with physics.units: function -> how to read its size (GJ/t)
+# Equipment trace sizes use GJ/t except for the explicitly separated catalyst inventory in kg.
 TRACED = {
+    "catalyst_inventory": ("inventory", lambda a, k, r: r.get("catalyst_kg")),
     "compressor": ("shaft", lambda a, k, r: r.get("power_GJ_per_t") if isinstance(r, dict) else None),
     "pump": ("shaft", lambda a, k, r: r if isinstance(r, (int, float)) else None),
     "fired_heater": ("heat", lambda a, k, r: a[0] if a else k.get("duty_GJ_per_t")),
@@ -78,7 +79,10 @@ def _traced(name, fn):
                 q = float(q) if q is not None else None
             except Exception:  # noqa: BLE001
                 q = None
-            if q is not None and q > 0:
+            if role == "inventory" and q is not None:
+                calls.append(dict(function=name, role=role, catalyst_kg=q, production_kg_per_h=r["production_kg_per_h"],
+                                  rate_kg_per_kgcat_h=r["rate_kg_per_kgcat_h"], mean_activity=r["mean_activity"]))
+            elif q is not None and q > 0:
                 alt = r.get("fuel_fired_GJ_per_t") if (name == "fired_heater" and isinstance(r, dict)) else None
                 calls.append(dict(function=name, role=role, GJ_per_t=q, alt_GJ_per_t=alt))
         return r

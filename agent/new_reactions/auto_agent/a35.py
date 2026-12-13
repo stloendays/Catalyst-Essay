@@ -7,6 +7,11 @@ import development_gate
 VERSION = "A35.1"
 
 
+def revision_351(version):
+    major, _, minor = (version or "").partition(".")
+    return development_gate.at_least(version, 36) or (major == "A35" and minor.isdecimal() and int(minor) >= 1)
+
+
 def on(h):
     return development_gate.at_least(getattr(h, "amendment", ""), 35)
 
@@ -77,7 +82,9 @@ class RecordAudit:
 PROMPT = """
 A35.1: open local data beside model.py with Path(__file__).with_name("sources.csv"). Use the
 purchased_fuel_GJ_per_t returned by unitops.fired_heater. Do not add purchased_energy_GJ_per_t
-again or modify library functions. The reduced input must also close the cost sum and pass engineering.
+again or modify library functions. catalyst_inventory takes production in kg product per hour
+(capacity_t_per_y*1000/hours_per_y), rate in kg product/kg catalyst/h and mean activity separately.
+The reduced input must also close the cost sum and pass engineering.
 A35: check_model applies the feed price floor to the reference and every usable record, including
 the version without paper or idx. Use finite positive costs. Review record_audit in model_check.json
 for cost changes when the evaluation fields alone are available. If a kinetic fit needs paper-specific
@@ -86,4 +93,7 @@ For atomic work, collect sources with web_search in parameters before atomic_mod
 before the first check_model, pass check_atomic and run_analysis on current inputs before run_three_optima. Recheck
 atomic inputs in analysis when necessary. Read decisions.jsonl for the decisions. Before finish,
 fill all required report fields with fill_report.
+Report descriptor_support.matched / usable. Above-peak and no-root records use residuals; they are not
+descriptor solutions. If the reference needs a multiplier, label the cost change as conditional on that
+multiplier. Check rate units and site density against sources, preserving the declared physical domain.
 """

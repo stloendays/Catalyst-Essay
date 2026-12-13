@@ -40,6 +40,7 @@ Generic: no reaction, catalyst or plant names.
 """
 import json
 import math
+import re
 from pathlib import Path
 
 import capex_fixed as cf
@@ -127,12 +128,28 @@ def _set_furnace_duty(u):
     u["furnace_absorbed_GJ_per_t"] = duty or _absorbed(u, fuel) or electricity(u)
 
 
-def _electric_heater(u):
-    return (_n(u.get("electricity_GJ_per_t")) > 0 and _shaft(u) <= 0 and _cooling(u) <= 0 and not _separator(u)
-            and _low(u, "boundary_role") not in NO_MACHINE_ROLES and _low(u, "type") not in ("compressor", "pump"))
+def _electric_heater(u, *, declared_services=False):
+    electric = _n(u.get("electricity_GJ_per_t"))
+    if electric <= 0 or _shaft(u) > 0 or _cooling(u) > 0 or _separator(u) or _low(u, "type") in ("compressor", "pump"):
+        return False
+    if _low(u, "boundary_role") not in NO_MACHINE_ROLES:
+        return True
+    # A utility total or fan load is not an electric process heater. A declared
+    # heating service with a matching electrical input and delivered duty is.
+    duty = _absorbed(u, 0)
+    return (declared_services and _low(u, "service") == "heating"
+            and 0 < duty <= electric * 1.000001 and not _n(u.get("recovered_heat_GJ_per_t")))
 
 
-def field_items(u, tph, *, size_knockout=False):
+def _adsorber(u):
+    if _low(u, "type") == "column" or _n(u.get("reflux_ratio")) > 0:
+        return False
+    labels = " ".join(_low(u, k) for k in ("type", "separation_method", "energy_method", "computed_by", "name"))
+    return bool(re.search(r"\b(?:psa|vpsa|pressure swing adsorption|vacuum swing adsorption|adsorber)\b",
+                          labels.replace("_", " ").replace("-", " ")))
+
+
+def field_items(u, tph, *, size_knockout=False, declared_services=False):
     """{role: [(kind, size, pressure_barg, diameter, note)]} from the unit's physical fields."""
     out = {}
     feed = u.get("feed") if isinstance(u.get("feed"), dict) else {}
@@ -148,7 +165,7 @@ def field_items(u, tph, *, size_knockout=False):
     fired = _n(u.get("fuel_fired_GJ_per_t")) or fuel
     if _burns(u):
         out["heat"] = [("fired_heater", cf._kw(_absorbed(u, fired), tph), 0, None, "fired heater (fuel burned)")]
-    elif _electric_heater(u):
+    elif _electric_heater(u, declared_services=declared_services):
         d = _n(u.get("heat_duty_GJ_per_t")) or _n(u.get("duty_GJ_per_t")) or _n(u.get("electricity_GJ_per_t"))
         out["heat"] = [("fired_heater", cf._kw(d, tph), 0, None,
                         "electric process heater (fired-heater correlation on the absorbed duty)")]
@@ -174,9 +191,11 @@ def field_items(u, tph, *, size_knockout=False):
             out["vessel"] = [("vessel_vertical", volume, max(0, pressure - 1.01325),
                               cf._vessel_diameter(min(volume, 520.0)), "knockout vessel (one shell; separator residence basis)")]
     elif _separator(u):
-        v = cf.size_unit(dict(u, type="separation"), tph)
+        adsorber = declared_services and _adsorber(u)
+        v = cf.size_unit(dict(u, type="separation"), tph, adsorber=adsorber)
         if v:
-            out["vessel"] = [(k, s, p, d, "separator vessel" if k != "trays" else "column trays") for k, s, p, d in v]
+            label = "adsorber (separator vessel proxy)" if adsorber else "separator vessel"
+            out["vessel"] = [(k, s, p, d, label if k != "trays" else "column trays") for k, s, p, d in v]
     return out
 
 
@@ -184,9 +203,9 @@ ROLE_OF = {"compressor": "shaft", "pump": "shaft", "fired_heater": "heat", "heat
            "reactor_vessel": "reactor", "vessel_vertical": "vessel", "trays": "vessel"}
 
 
-def unit_items(u, tph, *, suppressed=(), size_knockout=False):
+def unit_items(u, tph, *, suppressed=(), size_knockout=False, declared_services=False):
     """Field items; a unit whose fields give none keeps the A22 type-based sizing (reactor units, typed columns)."""
-    f = field_items(u, tph, size_knockout=size_knockout)
+    f = field_items(u, tph, size_knockout=size_knockout, declared_services=declared_services)
     try:
         legacy = [] if f else cf.size_unit(u, tph)
     except Exception:  # noqa: BLE001
@@ -306,11 +325,38 @@ def _unit_sizes(units):
     return s
 
 
+def inventory_balance(calls, units, tph, engineering):
+    """Check a traced inventory actually used to size a single reactor, at net or gross production."""
+    reactors = [u for u in units if _low(u, "type") == "reactor"]
+    if len(reactors) != 1:
+        return
+    u = reactors[0]
+    kg = _n(u.get("catalyst_kg")) or _n(u.get("catalyst_inventory_kg"))
+    used = [c for c in (calls or []) if c["role"] == "inventory" and kg > 0
+            and math.isclose(kg, c["catalyst_kg"], rel_tol=1e-6)]
+    if not used:
+        return
+    net = tph * 1000
+    gross = net * _n((engineering.get("reaction") or {}).get("gross_product_t_per_t"))
+    targets = [net] + ([gross] if gross > net else [])
+    for c in used:
+        actual = kg * c["rate_kg_per_kgcat_h"] * c["mean_activity"]
+        if any(math.isclose(actual, target, rel_tol=TRACE_REL) for target in targets):
+            return
+    engineering["failures"].append(
+        f"catalyst inventory: {kg:.5g} kg x rate x mean activity implies {actual:.5g} kg product/h. "
+        f"Net design output is {net:.5g} kg/h. Pass production=capacity_t_per_y*1000/hours_per_y "
+        "(or gross production), rate in kg product/kg catalyst/h, deactivation as mean activity. "
+        "Do not divide production by the rate before calling catalyst_inventory.")
+
+
 def trace_audit(calls, units, tph):
     """Unit operations the model computed that no physics unit carries: (items, messages)."""
     have = _unit_sizes(units)
     seen, items, msgs = set(), [], []
     for c in calls or []:
+        if c["role"] == "inventory":
+            continue
         key = (c["function"], round(c["GJ_per_t"], 9))
         if key in seen:
             continue
@@ -374,7 +420,7 @@ def _prices(ws):
 
 
 def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, furnace_duty=False,
-            engineering=None, suppressed=(), size_knockout=False):
+            engineering=None, suppressed=(), size_knockout=False, declared_services=False):
     """Replace capital, energy and the balance fields of one plant_cost output by the harness accounting (in place)."""
     if not isinstance(out, dict) or out.get("accounting"):
         return out
@@ -401,7 +447,8 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
             if _n(u.get("purchased_energy_GJ_per_t")) > 1e-6 and not (purchased or power):
                 engineering["failures"].append(f"{u['name']}: declare purchased fuel or final electricity explicitly")
             u["purchased_energy_GJ_per_t"] = purchased
-    items = [it for u in units for it in unit_items(u, tph, suppressed=suppressed, size_knockout=size_knockout)]
+    items = [it for u in units for it in unit_items(u, tph, suppressed=suppressed, size_knockout=size_knockout,
+                                                   declared_services=declared_services)]
     if size_knockout:
         sized_knockouts = {i["unit"] for i in items if i["role"] == "vessel"}
         for u in units:
@@ -410,6 +457,8 @@ def account(out, ws, hours_per_y=8000.0, capacity_t_per_y=None, calls=None, *, f
                     f"{u['name']}: knockout sizing needs vapor_kmol_per_t or feed.kmol_per_t, plus temperature and pressure")
     items += reactor_items(physics, units, tph)
     add, fails = closures(out, items, units, tph, ws, (engineering or {}).get("reactor_supplied_GJ_per_t"))
+    if declared_services and engineering is not None:
+        inventory_balance(calls, units, tph, engineering)
     titems, tmsgs = trace_audit(calls, units, tph)
     items += add
     cbm, cbm0 = price(items)

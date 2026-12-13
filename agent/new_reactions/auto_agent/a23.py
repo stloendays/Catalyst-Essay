@@ -58,6 +58,7 @@ def wrap_model(m, ws):
     import model_isolation as mi
     import a24
     import a25
+    import a35
     import a26
     import a27
     import development_gate
@@ -76,6 +77,7 @@ def wrap_model(m, ws):
     if engineering:
         flowsheet = json.loads((Path(ws) / "flowsheet.json").read_text(encoding="utf-8"))
         prices = json.loads((Path(ws) / "prices.json").read_text(encoding="utf-8"))["prices"]
+    revision_351 = a35.revision_351(version)
     common_feed_prices = development_gate.at_least(version, 30)
     if common_feed_prices:
         feed_params = fresh_feed.parameters(Path(ws) / "sources.csv")
@@ -110,7 +112,8 @@ def wrap_model(m, ws):
                     out.pop("accounting")
             if engineering and isinstance(out, dict) and not out.get("accounting"):
                 rec = out.get("record", {}) if reference else (a[0] if a else k.get("rec", {}))
-                closure, suppressed = a24.diagnose(out, m.REACTION, rec, m.PARAMS, prices, flowsheet)
+                closure, suppressed = a24.diagnose(out, m.REACTION, rec, m.PARAMS, prices, flowsheet,
+                                                   fixed_prices=revision_351)
                 if common_feed_prices:
                     closure["fresh_feed"] = fresh_feed.account(out["physics"]["boundary"], prices, m.PARAMS, feed_params)
                 if physical_routing:
@@ -120,7 +123,8 @@ def wrap_model(m, ws):
                                          if development_gate.at_least(version, 32) else None))
             evaluated_capacity = getattr(m, "_comparison_capacity_t_per_y", None) or cap
             result = equipment_auto.account(out, ws, hours, evaluated_capacity, calls, furnace_duty=furnace_duty,
-                                            engineering=closure, suppressed=suppressed, size_knockout=physical_routing)
+                                            engineering=closure, suppressed=suppressed, size_knockout=physical_routing,
+                                            declared_services=revision_351)
             if physical_routing and closure is not None:
                 closure["capital_scope"] = a26.capital_scope(result["physics"], result["accounting"]["equipment"])
             if results is not None and isinstance(result, dict):
@@ -228,10 +232,14 @@ The impact map moves a parameter by +-10 % only inside its valid range and repor
 def install(h):
     import a24
     import a26
+    import a35
     if getattr(h, "amendment", "") >= FURNACE_DUTY_AMENDMENT:
         furnace = ("\nFor a fired heater, record absorbed thermal duty as heat_duty_GJ_per_t. "
                          "Record the fuel split separately and use power_GJ_per_t only for actual shaft work. "
                          "Furnace capital is checked against absorbed duty, including heat supplied by internal fuel.\n")
-        return (PROMPT + furnace + (a24.PROMPT if h.amendment >= a24.A24 else "")
+        engineering = a24.PROMPT if h.amendment >= a24.A24 else ""
+        if a35.revision_351(h.amendment):
+            engineering = engineering.replace(a24.LEGACY_PRICING, a24.FIXED_PRICING)
+        return (PROMPT + furnace + engineering
                 + (a26.PROMPT if h.amendment >= a26.VERSION else ""))
     return PROMPT

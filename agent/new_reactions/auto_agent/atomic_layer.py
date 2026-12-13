@@ -223,6 +223,29 @@ def _map_lab_descriptors(a, ws, grid, rows, parallel):
     return [effective_descriptor(a, grid, rec, metal) for _, rec, metal in rows]
 
 
+def pairwise_counts(rankings):
+    disagreements = {}
+    for i, j in combinations(range(3), 2):
+        pairs = [(x, y) for x, y in combinations(rankings, 2) if x[i] != y[i] and x[j] != y[j]]
+        disagreements[f"{('atomic','lab','industrial')[i]}_vs_{('atomic','lab','industrial')[j]}"] = dict(
+            disagreements=sum((x[i]-y[i])*(x[j]-y[j]) < 0 for x, y in pairs), denominator=len(pairs),
+            total_pairs=len(rankings)*(len(rankings)-1)//2, ties_excluded=len(rankings)*(len(rankings)-1)//2-len(pairs))
+    return disagreements
+
+
+def descriptor_support(mapping, excluded, rankings, reference):
+    """Separate inverse solutions on the metal's branch from peak or endpoint substitutions."""
+    matched = [rank for row, rank in zip(mapping, rankings, strict=True) if row["status"] == "matched"]
+    above = sum(row["status"] == "above_volcano" for row in mapping)
+    outside = sum(row["status"] == "outside_declared_range" for row in mapping)
+    if len(matched) + above + outside != len(mapping):
+        raise ValueError("unrecognized descriptor mapping status")
+    return dict(usable=len(mapping) + len(excluded), attempted=len(mapping), matched=len(matched),
+                above_peak=above, no_root_on_selected_branch=outside, no_metal_descriptor=len(excluded),
+                reference_status=reference["status"], reference_multiplier=reference["residual_multiplier"],
+                pairwise_matched_only=pairwise_counts(matched))
+
+
 @reuse_solutions()
 def three_optima(h):
     if not (h.ws / "analysis.json").exists():
@@ -302,12 +325,7 @@ def three_optima(h):
     rate_method = (a.ATOMIC.get("rate_source") or {}).get("method")
     mapping = _map_lab_descriptors(a, h.ws, grid, mapped_rows,
                                    parallel=getattr(h, "amendment", "") >= "A27.6" and rate_method == "mkm_steady_state")
-    disagreements = {}
-    for i, j in combinations(range(3), 2):
-        pairs = [(x, y) for x, y in combinations(rankings, 2) if x[i] != y[i] and x[j] != y[j]]
-        disagreements[f"{('atomic','lab','industrial')[i]}_vs_{('atomic','lab','industrial')[j]}"] = dict(
-            disagreements=sum((x[i]-y[i])*(x[j]-y[j]) < 0 for x, y in pairs), denominator=len(pairs),
-            total_pairs=len(rankings)*(len(rankings)-1)//2, ties_excluded=len(rankings)*(len(rankings)-1)//2-len(pairs))
+    disagreements = pairwise_counts(rankings)
     price = a.ATOMIC.get("reference_metal_price_usd_per_kg", a.DESCRIPTORS[refmetal]["metal_price_usd_per_kg"])
     cc = np.array(ref_costs if ref_costs is not None else
                   [priced(record_for_metal(d, refmetal, price))["cost_usd_per_t"] for d in grid])
@@ -335,9 +353,17 @@ def three_optima(h):
         result["atomic_optimum_lab"] = checked.get("lab_peak") or optimum(a, grid, a.ATOMIC["lab_conditions"])[0]
     if validated_grid:
         result["rate_source"] = validated_grid["rate_source"]
+    import a35
+    if a35.revision_351(getattr(h, "amendment", "")):
+        result["descriptor_support"] = descriptor_support(mapping, excluded, rankings, eff)
+        result["atom_to_plant_attribution"].update(
+            reference_status=eff["status"], requires_residual=eff["status"] != "matched",
+            actual_reference_cost=ref["cost_usd_per_t"], synthetic_baseline_difference=before - ref["cost_usd_per_t"])
     (h.ws / "three_optima.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     path = h.ws / "analysis.json"
     analysis = json.loads(path.read_text(encoding="utf-8"))
     analysis["atom_to_plant_attribution"] = result["atom_to_plant_attribution"]
+    if "descriptor_support" in result:
+        analysis["descriptor_support"] = result["descriptor_support"]
     path.write_text(json.dumps(analysis, indent=2), encoding="utf-8")
     return result
