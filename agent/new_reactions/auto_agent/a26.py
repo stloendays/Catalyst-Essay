@@ -56,12 +56,19 @@ def fuel_source_balance(physics, flowsheet, fuel):
         outgoing = source.get("material_outlets_kmol_per_t")
         expected_in = {s["name"] for s in streams.values() if s["to"] == source_name}
         expected_out = {s["name"] for s in streams.values() if s["from"] == source_name}
-        if not incoming or set(incoming) != expected_in or set(outgoing or {}) != expected_out:
-            raise ValueError(f"{source_name}: provide molar flows for every inlet and outlet of the fuel split")
-        for ports in (incoming, outgoing):
-            for port_name, flow in ports.items():
-                if set(flow) - set(streams[port_name]["species"]):
-                    raise ValueError(f"{port_name}: species absent from the flowsheet stream definition")
+        problems = []
+        for side, ports, expected in (("inlets", incoming, expected_in), ("outlets", outgoing, expected_out)):
+            actual = set(ports or {})
+            if actual != expected:
+                problems.append(f"material_{side}_kmol_per_t missing {sorted(expected-actual)}, "
+                                f"extra {sorted(actual-expected)}")
+            for port_name in sorted(expected & actual):
+                unknown = set(ports[port_name]) - set(streams[port_name]["species"])
+                if unknown:
+                    problems.append(f"{port_name}: species absent from the flowsheet stream definition {sorted(unknown)}")
+        if not incoming or problems:
+            raise ValueError(f"{source_name}: provide molar flows for every inlet and outlet of the fuel split. "
+                             + "; ".join(problems))
         for port_name, flow in incoming.items():
             origin = streams[port_name]["from"]
             if origin == "boundary":

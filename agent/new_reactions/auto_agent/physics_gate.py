@@ -457,11 +457,16 @@ def check_physics(model_module, out, flowsheet, basis=None, ledger=False, design
     def consistency():
         names = [u["name"] for u in units]
         require(len(names) == len(set(names)), "duplicate physics unit names")
-        expected = {u["name"] for u in flowsheet["units"]}
-        require(set(names) == expected, f"unit names differ: {sorted(set(names) ^ expected)}")
-        types = {u["name"]: u["type"] for u in flowsheet["units"]}
-        for u in units:
-            require(u["type"] == types[u["name"]], f"unit {u['name']} type differs from flowsheet")
+        expected = {u["name"]: u["type"] for u in flowsheet["units"]}
+        actual = {u["name"]: u["type"] for u in units}
+        problems = []
+        if expected.keys() != actual.keys():
+            problems.append(f"unit names differ: missing from physics {sorted(expected.keys()-actual.keys())}, "
+                            f"missing from flowsheet {sorted(actual.keys()-expected.keys())}")
+        for name in sorted(expected.keys() & actual.keys()):
+            if expected[name] != actual[name]:
+                problems.append(f"unit {name} type differs from flowsheet: physics={actual[name]}, flowsheet={expected[name]}")
+        require(not problems, "; ".join(problems))
     check("flowsheet_consistency", consistency)
     if basis is not None:
         def boundary_states():

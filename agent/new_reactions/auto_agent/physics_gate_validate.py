@@ -101,6 +101,11 @@ def validate():
     failures = check_physics(mod, out, flow)
     assert failures == [], failures
     print("Toy methanation: PASS (all physics checks)")
+    mismatch = copy.deepcopy(flow)
+    mismatch["units"][0]["type"] = "separator"
+    mismatch["units"].append({"name": "cooler", "type": "heat_exchanger"})
+    diff = check_physics(mod, out, mismatch)
+    assert any("cooler" in f and "physics=reactor" in f and "flowsheet=separator" in f for f in diff), diff
 
     broken = copy.deepcopy(out)
     broken["physics"]["boundary"]["in_t_per_t"]["H2"] *= 2

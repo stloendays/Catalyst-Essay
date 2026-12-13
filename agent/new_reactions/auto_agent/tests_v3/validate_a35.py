@@ -116,6 +116,25 @@ class Checks(unittest.TestCase):
         self.assertEqual(equipment_auto.fuel_purchase(surplus), 0.)
         self.assertEqual(surplus["surplus_internal_fuel_GJ_per_t"], .75)
 
+    def test_combined_diagnostics(self):
+        import a24
+        import a26
+        units = [dict(name="HX", type="heat_exchanger", cooling_duty_GJ_per_t=2., recovered_heat_GJ_per_t=1.),
+                 dict(name="column", type="separation", heat_duty_GJ_per_t=3.,
+                      thermal_service_ids={"heat_duty_GJ_per_t": "steam"})]
+        with self.assertRaises(ValueError) as error:
+            a24.thermal_owners({"units": units}, None)
+        for term in ("HX.cooling_duty", "HX.recovered_heat", "steam"):
+            self.assertIn(term, str(error.exception))
+        split = dict(name="split", material_inlets_kmol_per_t={"unexpected": {"CO": 1.}},
+                     material_outlets_kmol_per_t={"tail": {"H2": .1, "CO": .2}})
+        flows = {"streams": [{"name": "gas", "from": "upstream", "to": "split", "species": ["CO"]},
+                             {"name": "tail", "from": "split", "to": "heater", "species": ["CO"]}]}
+        with self.assertRaises(ValueError) as error:
+            a26.fuel_source_balance({"units": [split]}, flows, {"used_GJ_per_t": {"tail": 1.}})
+        for term in ("gas", "unexpected", "H2", "tail"):
+            self.assertIn(term, str(error.exception))
+
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))
         self.assertNotIn("web_search", a35.stage_additions("feedback"))

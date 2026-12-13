@@ -167,6 +167,7 @@ def fuel_balance(units, flowsheet):
 def thermal_owners(physics, reaction_result):
     """Map thermal fields to physical equipment owners, using explicit identity rather than equal duty alone."""
     refs = defaultdict(list)
+    missing = []
     owners = physics.get("thermal_service_owners", {})
     units = physics["units"]
     for u in units:
@@ -178,12 +179,16 @@ def thermal_owners(physics, reaction_result):
             if duty > MIN_DUTY:
                 service_id = aliases.get(field)
                 if not isinstance(service_id, str) or not service_id.strip():
-                    raise ValueError(f"{u['name']}.{field} needs a thermal_service_ids entry")
+                    missing.append(f"{u['name']}.{field}")
+                    continue
                 refs[service_id].append((u["name"], field, duty))
+    problems = [f"{', '.join(missing)}: each needs a thermal_service_ids entry"] if missing else []
+    problems.extend(f"thermal service {service_id!r} needs a declared owner"
+                    for service_id in refs if service_id not in owners)
+    if problems:
+        raise ValueError("; ".join(problems))
     suppressed, recovered = set(), 0.0
     for service_id, fields in refs.items():
-        if service_id not in owners:
-            raise ValueError(f"thermal service {service_id!r} needs a declared owner")
         owner = owners[service_id]
         loc = owner["unit"], owner["field"]
         match = [q for unit, field, q in fields if (unit, field) == loc]
