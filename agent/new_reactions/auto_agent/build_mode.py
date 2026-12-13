@@ -83,6 +83,7 @@ import a274
 import a32
 import a33
 import a34
+import a35
 import development_gate
 import sensitivity_decision
 import correlations
@@ -1045,12 +1046,15 @@ class BuildMixin:
             except Exception as exc:
                 atomic_contract = {}
                 fails.setdefault('interfaces', []).append('atomic interface data: '+str(exc))
+        audit = a35.RecordAudit(m.REACTION, self.ws, fails) if a35.on(self) else None
         inventory_groups = {}                         # A32: (inventory, conversion) -> {catalyst: rate}
         for i, rec in enumerate([None] + recs):
             try:
                 out = ref if rec is None else m.plant_cost(rec)
                 c = out["cost_usd_per_t"]
                 tag = "reference" if rec is None else f"{rec['paper']}#{rec['idx']}"
+                if audit:
+                    audit.check(m, rec, out, tag)
                 if registry.enabled(self):
                     cov = registry.coverage(self.ws, out)
                     if rec is None and called is not None:     # A19: declared modules must be called
@@ -1085,8 +1089,8 @@ class BuildMixin:
                         fails.setdefault("balances_fields", []).append(f"{tag}: {k}")
                 if rec is not None and a32.on(self):
                     cats = inventory_groups.setdefault(a32.inventory_key(out), {})
-                    key = f"{rec['paper']}|{str(rec.get('catalyst', '')).lower()}"
-                    cats[key] = max(cats.get(key, 0.0), float(rec.get("r") or 0.0))
+                    catalyst_key = f"{rec['paper']}|{str(rec.get('catalyst', '')).lower()}"
+                    cats[catalyst_key] = max(cats.get(catalyst_key, 0.0), float(rec.get("r") or 0.0))
                 if rec is not None and i <= 40:          # perturbation checks on the first 40 records (time)
                     up = m.plant_cost(dict(rec, S=min(1.0, rec["S"] + 0.05)))
                     if up["cost_usd_per_t"] > c * (1 + 1e-6):
@@ -1182,12 +1186,14 @@ class BuildMixin:
                     fails[k] = v
             except Exception as e:  # noqa: BLE001
                 fails["a33"] = [f"A33 reference checks could not run: {type(e).__name__}: {str(e)[:200]}"]
-        if a34.on(self):                              # A34: feed priced from prices.json, records portable
+        if not audit and a34.on(self):                # A34: feed priced from prices.json, records portable
             fails["feed_price"] = a34.feed_price_failures(ref, getattr(m, "REACTION", {}), self.ws)
             fails["record_portability"] = a34.portability_failures(m, recs)
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
+        if audit:
+            res["record_audit"] = audit.summary
         if lean_chem.enabled(self):
             tags = ["reference"] + [f"{r['paper']}#{r['idx']}" for r in recs]
             for name, messages in fails.items():

@@ -33,7 +33,7 @@ class Model:
 
 class A34(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(gate.VERSION, a34.VERSION)
+        self.assertTrue(gate.at_least(gate.VERSION, 34))
         self.assertTrue(a34.on(SimpleNamespace(amendment="A34")))
         self.assertFalse(a34.on(SimpleNamespace(amendment="A33")))
 

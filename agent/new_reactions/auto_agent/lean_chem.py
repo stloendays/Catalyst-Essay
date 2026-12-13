@@ -1,6 +1,7 @@
 """Generic V3.4 build scaffolding; no reaction data or gate policy."""
 from __future__ import annotations
 import hashlib
+import os
 import json
 import re
 import uuid
@@ -262,7 +263,7 @@ def extract_papers(h, reaction, key, product, cofeed, scope, trim=False):
     paper already extracted for the same reaction in an earlier build)."""
     import full_mode
     chain = full_mode.chain
-    cache = ExtractionCache(getattr(h, 'extraction_cache_root', r'D:\agent_runs\_extraction_cache'))
+    cache = ExtractionCache(getattr(h, 'extraction_cache_root', os.environ.get('EXTRACTION_CACHE_DIR', r'D:\agent_runs\_extraction_cache')))
     system = chain.EXTRACT_PROMPT.format(reaction=reaction, key=key, product=product, cofeed=cofeed or 'none', scope=scope)
     text_fn = None
     if trim:

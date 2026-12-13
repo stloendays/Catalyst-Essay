@@ -1,0 +1,81 @@
+"""A35. Check the same price floor and the evaluation contract on the complete usable set."""
+import math
+
+import a34
+import development_gate
+
+VERSION = "A35"
+
+
+def on(h):
+    return development_gate.at_least(getattr(h, "amendment", ""), 35)
+
+
+def stage_additions(stage):
+    # The atomic functions themselves require a current model / atomic checkpoint.
+    return {"atomic_model": {"run_three_optima"}, "analysis": {"check_atomic", "record_decision"},
+            "feedback": {"run_three_optima"}}.get(stage, set())
+
+
+def feed_check(out, rates, label, failures):
+    boundary = out["physics"]["boundary"]["in_t_per_t"]
+    feed = out["parts"]["feed"]
+    priced = {s: float(boundary[s]) * rate for s, rate in rates.items() if s in boundary}
+    minimum = math.fsum(priced.values())
+    if not math.isfinite(feed) or not math.isfinite(minimum) or feed < a34.FEED_FLOOR * minimum:
+        terms = ", ".join(f"{s} {cost:.5g}" for s, cost in priced.items())
+        failures.append(f"{label} parts.feed={feed:.6g} USD/t, fresh priced reactants={minimum:.6g} USD/t "
+                        f"({terms}). Charge fresh inlet tonnes at prices.json, USD/kg x 1000 before use.")
+
+
+class RecordAudit:
+    """Compare paired inputs without treating a change of available evidence as invalid."""
+
+    def __init__(self, reaction, ws, failures):
+        prices = a34._prices(ws)
+        reactants = {s for s, v in reaction["nu"].items() if v < 0}
+        self.rates = {}
+        for s in sorted(reactants):
+            entry = prices.get(a34.PRICED_SPECIES.get(s))
+            if entry and entry["unit"] in a34.TO_USD_PER_T:
+                self.rates[s] = entry["value"] * a34.TO_USD_PER_T[entry["unit"]]
+        self.fees = failures.setdefault("feed_price", [])
+        self.invalid = failures.setdefault("record_portability", [])
+        self.summary = dict(priced_reactants=sorted(self.rates),
+                            unpriced_reactants=sorted(reactants - self.rates.keys()),
+                            paired=0, different_at_1ppm=0, max_relative_difference=0.0, largest=None)
+
+    def check(self, model, rec, out, tag):
+        feed_check(out, self.rates, tag, self.fees)
+        if rec is None:
+            return
+        try:
+            other = model.plant_cost(a34.portable(rec))
+            cost = float(other["cost_usd_per_t"])
+            if not math.isfinite(cost) or cost <= 0:
+                raise ValueError(f"invalid cost {cost}")
+            feed_check(other, self.rates, f"{tag} contract", self.fees)
+        except Exception as exc:  # Per-record boundary for generated model code. Continue scoring other records.
+            self.invalid.append(f"{tag} contract: {type(exc).__name__}: {str(exc)[:150]}. "
+                                "Use the supplied record directly when paper and idx are absent.")
+            return
+        full = out["cost_usd_per_t"]
+        if math.isfinite(full) and full > 0:
+            diff = abs(cost / full - 1)
+            stats = self.summary
+            stats["paired"] += 1
+            stats["different_at_1ppm"] += int(diff > 1e-6)
+            if diff > stats["max_relative_difference"]:
+                stats.update(max_relative_difference=diff, largest=dict(record=tag, full=full, contract=cost))
+
+
+PROMPT = """
+A35: check_model applies the feed price floor to the reference and every usable record, including
+the version without paper or idx. Use finite positive costs. Review record_audit in model_check.json
+for cost changes when the evaluation fields alone are available. If a kinetic fit needs paper-specific
+evidence, describe the fallback and its effect. No equality of the two estimates is required.
+For atomic work, collect sources with web_search in parameters before atomic_model, write atomic.py
+before the first check_model, pass check_atomic and run_analysis on current inputs before run_three_optima. Recheck
+atomic inputs in analysis when necessary. Read decisions.jsonl for the decisions. Before finish,
+fill all required report fields with fill_report.
+"""
