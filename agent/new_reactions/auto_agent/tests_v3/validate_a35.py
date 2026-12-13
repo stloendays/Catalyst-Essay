@@ -258,6 +258,19 @@ class Checks(unittest.TestCase):
         self.assertEqual(t["largest_shared"], dict(plant_S=.9, records=3, lab_S=[.25, .6], catalysts=3))
         self.assertFalse(any(self.failures.values()))
 
+    def test_replay_retains_task_stoichiometry(self):
+        import replay_a32
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            src = Path(a)
+            (src / "ledger.json").write_text('{"reaction":"water synthesis (2 H2 + O2 -> 2 H2O)"}')
+            (src / "build_version.json").write_text('{"version":"V3.6","amendment":"A34","reaction_key":"example"}')
+            (src / "trace.jsonl").write_text('{"tool":"check_records","args":{"key":"O2","product":"H2O"}}')
+            (src / "ocr").mkdir()
+            (src / "ocr" / "paper.md").write_text("total pressure maintained at atmospheric pressure")
+            h = replay_a32.harness(src, Path(b))
+            self.assertEqual((h.ws / "ocr" / "paper.md").read_bytes(), (src / "ocr" / "paper.md").read_bytes())
+            self.assertEqual(h._card_cfg(*h.card)["stoich"]["product_per_key"], 2.)
+
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))
         self.assertNotIn("web_search", a35.stage_additions("feedback"))

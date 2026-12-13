@@ -28,11 +28,19 @@ def harness(source, dest):
             shutil.copy2(path, dest / path.name)
         if path.is_dir() and path.name in ("modules", "data", "extracted"):
             shutil.copytree(path, dest / path.name)
+        if path.is_dir() and path.name == "ocr":
+            # The normalizer reads the paper text to distinguish total and partial pressure.
+            (dest / path.name).mkdir(exist_ok=True)
+            for text in path.glob("*.md"):
+                shutil.copy2(text, dest / path.name / text.name)
     stamp = a25.json_file(source / "build_version.json")
     card = next(x["args"] for x in map(json.loads, (source / "trace.jsonl").read_text(encoding="utf-8").splitlines())
                 if x.get("tool") == "check_records")
     h = Replay()
     h.ws, h.build_version, h.amendment, h.rxn = dest, stamp["version"], stamp["amendment"], stamp["reaction_key"]
+    # _card_cfg parses the equation from the original task to convert a feed rate to product.
+    # Without it, all coefficients default to a 1:1 product-to-feed molar ratio.
+    h.reaction = a25.json_file(source / "ledger.json")["reaction"]
     h.card, h.stage = (card["key"], card["product"], card.get("cofeed")), "analysis"
     return h
 
