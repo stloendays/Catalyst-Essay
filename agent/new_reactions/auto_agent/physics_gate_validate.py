@@ -70,7 +70,7 @@ def validate():
     # One tonne methane with stoichiometric external reactants and water byproduct;
     # reactor per-pass conversion can be smaller because unconverted feed recycles.
     out = {
-        "cost_usd_per_t": 100, "parts": dict(feed=60, energy=10, capital=20, catalyst=5, other=5),
+        "cost_usd_per_t": 1840, "parts": dict(feed=1800, energy=10, capital=20, catalyst=5, other=5),  # A34: feed at prices.json
         "operating": dict(T_K=573, P_bar=1, per_pass_conversion=.9),
         "balances": dict(key_feed_t_per_t=mw("CO2") / mw("CH4"), energy_GJ_per_t=1,
                          capex_usd=1e6, capacity_t_per_y=1e5),

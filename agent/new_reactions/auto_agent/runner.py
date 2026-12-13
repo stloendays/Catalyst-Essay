@@ -123,6 +123,7 @@ import a19  # noqa: E402
 import a25  # noqa: E402
 import a274  # noqa: E402
 import a32  # noqa: E402
+import a34  # noqa: E402
 import development_gate  # noqa: E402
 NUS_LOCK = HERE / "nus.lock"
 NUS_FETCH_TIMEOUT_S = 900
@@ -586,6 +587,8 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             import a33
             if a33.on(self):                       # A33: internal fuel first, reactant loss, report numbers
                 instructions += a33.PROMPT
+            if a34.on(self):                       # A34: feed price, record portability, flowsheet in any stage
+                instructions += a34.PROMPT
             from build_mode import a20_on
             if a20_on(self):                       # A20: fixed review, grading by cost impact
                 import a20
@@ -757,6 +760,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                     allowed = set(allowed) | a274.ALWAYS              # A27.4: draw_bfd in every stage
                 if allowed is not None and a32.on(self):
                     allowed = set(allowed) | {"query_knowledge"}      # A32: read-only knowledge base in every stage
+                if allowed is not None and a34.on(self):               # A34: back to the flowsheet from any model stage
+                    if self.stage in a34.FLOWSHEET_STAGES:
+                        allowed = set(allowed) | {"submit_flowsheet"}
+                    if self.stage == "extraction":
+                        allowed = set(allowed) | {"run_python"}
                 if allowed is not None and getattr(self, "closeout", None):
                     allowed = set(allowed) | a19.CLOSEOUT_TOOLS          # A19: close-out tools in any stage
                     if guided:

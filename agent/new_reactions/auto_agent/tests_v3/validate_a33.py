@@ -21,7 +21,7 @@ def plant(out, units, fed=None):
 
 class A33(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(gate.VERSION, a33.VERSION)
+        self.assertTrue(gate.at_least(gate.VERSION, 33))
         self.assertTrue(a33.on(SimpleNamespace(amendment="A33")))
         self.assertFalse(a33.on(SimpleNamespace(amendment="A32")))
 

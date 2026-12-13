@@ -82,6 +82,7 @@ import a27
 import a274
 import a32
 import a33
+import a34
 import development_gate
 import sensitivity_decision
 import correlations
@@ -1181,6 +1182,9 @@ class BuildMixin:
                     fails[k] = v
             except Exception as e:  # noqa: BLE001
                 fails["a33"] = [f"A33 reference checks could not run: {type(e).__name__}: {str(e)[:200]}"]
+        if a34.on(self):                              # A34: feed priced from prices.json, records portable
+            fails["feed_price"] = a34.feed_price_failures(ref, getattr(m, "REACTION", {}), self.ws)
+            fails["record_portability"] = a34.portability_failures(m, recs)
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))

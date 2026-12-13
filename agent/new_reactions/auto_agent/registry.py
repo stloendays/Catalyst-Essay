@@ -67,7 +67,16 @@ _ASSUMPTIONS = {
 }
 
 
+def canonical(module_id):
+    """A34: unitops re-exports the unitops_equipment functions; their registered ids are unitops.<f>."""
+    if isinstance(module_id, str) and module_id.startswith('unitops_equipment.') and \
+            'unitops.' + module_id.split('.', 1)[1] in MODULES:
+        return 'unitops.' + module_id.split('.', 1)[1]
+    return module_id
+
+
 def resolve(module_id):
+    module_id = canonical(module_id)
     if module_id not in MODULES:
         raise ValueError('unregistered module: ' + module_id)
     mod, fn = module_id.rsplit('.', 1)
@@ -192,7 +201,7 @@ def list_modules():
 
 
 def describe_module(module_id):
-    return copy.deepcopy(MODULES[module_id])
+    return copy.deepcopy(MODULES[canonical(module_id)])
 
 
 def _field(unit, path):
@@ -261,6 +270,7 @@ def coverage(ws, out):
             blocks.append(name+': nonzero energy/cooling/capex requires computed_by list')
             ids = []
         for mid in ids:
+            mid = canonical(mid)
             if mid in MODULES:
                 warnings.extend(name+': '+w for w in applicability(mid, u))
             elif mid.startswith('experimental:'):

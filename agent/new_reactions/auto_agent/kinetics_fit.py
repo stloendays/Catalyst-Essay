@@ -116,4 +116,9 @@ def nearest_record(rec, T_target_K, ws=None, x_eq=None):
         d = abs(q["T_K"] - T_target_K)
         if best is None or d < best[0]:
             best = (d, q)
-    return best[1] if best else None
+    if best:
+        return best[1]
+    q = _row_rec(rec)                 # A34: a record outside records.csv (an evaluation record) anchors on itself
+    if q["T_K"] and q["r"] and q["r"] > 0 and q["X"] is not None:
+        return q
+    return None

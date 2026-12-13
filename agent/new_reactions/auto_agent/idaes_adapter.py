@@ -297,7 +297,9 @@ def idaes_check(model_module_or_reference_out, flowsheet=None, basis=None, *, is
                              status='WARNING' if difference>.05 else 'PASS'))
         for phase in ('vapor','liquid'):
             key=phase+'_kmol_per_t'
-            for s,a in u.get(key,{}).items():
+            values=u.get(key,{})
+            if not isinstance(values,dict): continue          # A34: a scalar phase total has no species to compare
+            for s,a in values.items():
                 if s not in solved.get(key,{}): continue
                 b=solved[key][s]; difference=abs(a-b)/max(abs(b),1e-8)
                 rows.append(dict(unit=u['name'],field=phase+'.'+s,harness=a,idaes=b,relative_difference=difference,

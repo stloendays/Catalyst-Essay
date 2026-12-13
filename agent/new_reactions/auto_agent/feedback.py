@@ -285,6 +285,12 @@ CHECK_HINTS = {
                                 "no fuel value leaves unburned while process heat is bought",
                                 "f = unitops.fired_heater(duty, internal_fuel_available_GJ_per_t=unitops.stream_lhv(tail_gas)); "
                                 "the tail gas goes to the heater, not to the boundary"),
+    "feed_price": _h("out['parts']['feed'] and physics.boundary.in_t_per_t of each reactant",
+                      "feed cost >= 0.9 x fresh reactants at prices.json, in USD per t product",
+                      "feed = h2_t_per_t * p['price.hydrogen'] * 1000 + co2_t_per_t * p['price.carbon_dioxide']  # USD/kg x 1000"),
+    "record_portability": _h("plant_cost(rec) with rec = {T_K, P_bar, X, S, r, y_key, y_cofeed, components, t_cycle_h, catalyst}",
+                              "no exception and a positive cost without paper, idx or a records.csv lookup",
+                              "anchor = nearest_record(rec, T) or rec  # use the record itself when no row matches"),
     "reactant_loss": _h("reference physics: boundary in_t_per_t and out_t_per_t of each reactant",
                          "at most 10 % of each fresh reactant leaves unreacted",
                          "purge_fraction as a design variable in optimize_design; recycle = (1 - purge) x unreacted"),
