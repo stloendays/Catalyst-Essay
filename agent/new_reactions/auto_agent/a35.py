@@ -44,16 +44,36 @@ class RecordAudit:
             entry = prices.get(a34.PRICED_SPECIES.get(s))
             if entry and entry["unit"] in a34.TO_USD_PER_T:
                 self.rates[s] = entry["value"] * a34.TO_USD_PER_T[entry["unit"]]
+        self.selectivities = {}
         self.fees = failures.setdefault("feed_price", [])
         self.invalid = failures.setdefault("record_portability", [])
         self.summary = dict(priced_reactants=sorted(self.rates),
                             unpriced_reactants=sorted(reactants - self.rates.keys()),
                             paired=0, different_at_1ppm=0, max_relative_difference=0.0, largest=None)
 
+    def selectivity_transfer(self):
+        """Summarize actual reactor selectivity from reaction extents, excluding the reference and duplicates
+        from the reduced-contract replay. Shared values can be physically justified, so this is descriptive."""
+        rows = [row for group in self.selectivities.values() for row in group]
+        stats = dict(records=len(rows), lab_values=len({s for s, _ in rows}), plant_values=len(self.selectivities))
+        shared = [(v, group) for v, group in self.selectivities.items()
+                  if len({s for s, _ in group}) > 1 and len({c for _, c in group if c}) > 1]
+        if shared:
+            v, group = max(shared, key=lambda item: len(item[1]))
+            values = [s for s, _ in group]
+            stats["largest_shared"] = dict(plant_S=v, records=len(group), lab_S=[min(values), max(values)],
+                                           catalysts=len({c for _, c in group if c}))
+        return stats
+
     def check(self, model, rec, out, tag):
         feed_check(out, self.rates, tag, self.fees)
         if rec is None:
             return
+        reaction = out.get("accounting", {}).get("engineering", {}).get("reaction") or {}
+        selectivity = reaction.get("selectivity", {}).get("actual_key_selectivity")
+        if selectivity is not None and rec.get("S") is not None:
+            self.selectivities.setdefault(round(float(selectivity), 8), []).append(
+                (round(float(rec["S"]), 8), rec.get("catalyst")))
         try:
             other = model.plant_cost(a34.portable(rec))
             cost = float(other["cost_usd_per_t"])
@@ -85,6 +105,9 @@ purchased_fuel_GJ_per_t returned by unitops.fired_heater. Do not add purchased_e
 again or modify library functions. catalyst_inventory takes production in kg product per hour
 (capacity_t_per_y*1000/hours_per_y), rate in kg product/kg catalyst/h and mean activity separately.
 The reduced input must also close the cost sum and pass engineering.
+Review record_audit.selectivity_transfer.largest_shared if different lab selectivities become the same
+plant value. A single catalyst benchmark cannot establish a floor for all catalysts. Check its scope
+against the source and operating conditions. For a shared assumption, test how it affects the choice.
 A35: check_model applies the feed price floor to the reference and every usable record, including
 the version without paper or idx. Use finite positive costs. Review record_audit in model_check.json
 for cost changes when the evaluation fields alone are available. If a kinetic fit needs paper-specific

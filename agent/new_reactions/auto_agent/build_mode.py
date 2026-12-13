@@ -1194,6 +1194,8 @@ class BuildMixin:
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))
         if audit:
             res["record_audit"] = audit.summary
+            if a35.revision_351(self.amendment):
+                res["record_audit"]["selectivity_transfer"] = audit.selectivity_transfer()
         if lean_chem.enabled(self):
             tags = ["reference"] + [f"{r['paper']}#{r['idx']}" for r in recs]
             for name, messages in fails.items():

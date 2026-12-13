@@ -240,6 +240,24 @@ class Checks(unittest.TestCase):
         self.assertTrue(validate(12.5 / 2, 0.8))
         self.assertFalse(validate(12.5, 2, scaled=1000))
 
+    def test_selectivity_compression_is_a_diagnostic(self):
+        def plant(rec):
+            out = output()
+            out["accounting"] = {"engineering": {"reaction": {"selectivity": {"actual_key_selectivity": .9}}}}
+            return out
+        model = SimpleNamespace(plant_cost=plant)
+        self.audit.check(model, None, plant(None), "ref")
+        for i, s in enumerate((.25, .25)):
+            r = dict(S=s, catalyst=f"C{i}")
+            self.audit.check(model, r, plant(r), str(i))
+        self.assertNotIn("largest_shared", self.audit.selectivity_transfer())
+        r = dict(S=.6, catalyst="C2")
+        self.audit.check(model, r, plant(r), "last")
+        t = self.audit.selectivity_transfer()
+        self.assertEqual([t["records"], t["lab_values"], t["plant_values"]], [3, 2, 1])
+        self.assertEqual(t["largest_shared"], dict(plant_S=.9, records=3, lab_S=[.25, .6], catalysts=3))
+        self.assertFalse(any(self.failures.values()))
+
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))
         self.assertNotIn("web_search", a35.stage_additions("feedback"))
