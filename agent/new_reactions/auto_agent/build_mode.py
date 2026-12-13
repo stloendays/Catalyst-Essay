@@ -1196,6 +1196,7 @@ class BuildMixin:
             res["record_audit"] = audit.summary
             if a35.revision_351(self.amendment):
                 res["record_audit"]["selectivity_transfer"] = audit.selectivity_transfer()
+                res["record_audit"]["choice_transfer"] = audit.choice_transfer()
         if lean_chem.enabled(self):
             tags = ["reference"] + [f"{r['paper']}#{r['idx']}" for r in recs]
             for name, messages in fails.items():

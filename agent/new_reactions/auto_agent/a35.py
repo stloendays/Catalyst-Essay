@@ -45,11 +45,27 @@ class RecordAudit:
             if entry and entry["unit"] in a34.TO_USD_PER_T:
                 self.rates[s] = entry["value"] * a34.TO_USD_PER_T[entry["unit"]]
         self.selectivities = {}
+        self.paper_costs = {}
         self.fees = failures.setdefault("feed_price", [])
         self.invalid = failures.setdefault("record_portability", [])
         self.summary = dict(priced_reactants=sorted(self.rates),
                             unpriced_reactants=sorted(reactants - self.rates.keys()),
                             paired=0, different_at_1ppm=0, max_relative_difference=0.0, largest=None)
+
+    def choice_transfer(self):
+        """Within-paper diagnostic only. These sets do not enforce matched experimental conditions."""
+        def leaders(rows, index):
+            lowest = min(r[index] for r in rows)
+            return {r[0] for r in rows if math.isclose(r[index], lowest, rel_tol=1e-9)}
+
+        compared, changed = 0, []
+        for paper, rows in self.paper_costs.items():
+            if len({r[0] for r in rows}) < 2:
+                continue
+            compared += 1
+            if leaders(rows, 1) != leaders(rows, 2):
+                changed.append(paper)
+        return dict(multi_candidate_papers=compared, changed_first_choice=len(changed), examples=changed[:3])
 
     def selectivity_transfer(self):
         """Summarize actual reactor selectivity from reaction extents, excluding the reference and duplicates
@@ -91,6 +107,8 @@ class RecordAudit:
             return
         full = out["cost_usd_per_t"]
         if math.isfinite(full) and full > 0:
+            if rec.get("paper") and rec.get("catalyst"):
+                self.paper_costs.setdefault(rec["paper"], []).append((rec["catalyst"], full, cost))
             diff = abs(cost / full - 1)
             stats = self.summary
             stats["paired"] += 1
@@ -111,7 +129,8 @@ against the source and operating conditions. For a shared assumption, test how i
 A35: check_model applies the feed price floor to the reference and every usable record, including
 the version without paper or idx. Use finite positive costs. Review record_audit in model_check.json
 for cost changes when the evaluation fields alone are available. If a kinetic fit needs paper-specific
-evidence, describe the fallback and its effect. No equality of the two estimates is required.
+evidence, check choice_transfer for changes in the cheapest catalyst within a paper. Explain how you
+would price a record with no known paper. This test does not replace matched-condition comparisons.
 For atomic work, collect sources with web_search in parameters before atomic_model, write atomic.py
 before the first check_model, pass check_atomic and run_analysis on current inputs before run_three_optima. Recheck
 atomic inputs in analysis when necessary. Read decisions.jsonl for the decisions. Before finish,

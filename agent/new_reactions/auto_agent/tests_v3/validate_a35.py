@@ -271,6 +271,16 @@ class Checks(unittest.TestCase):
             self.assertEqual((h.ws / "ocr" / "paper.md").read_bytes(), (src / "ocr" / "paper.md").read_bytes())
             self.assertEqual(h._card_cfg(*h.card)["stoich"]["product_per_key"], 2.)
 
+    def test_price_changes_and_choice_changes_are_distinct(self):
+        m = SimpleNamespace(plant_cost=lambda rec: output(cost=2100 if rec["catalyst"] == "A" else 2000))
+        for paper, costs in (("switch", [2000, 2100]), ("stable", [2200, 2100]), ("one", [2100])):
+            for catalyst, price in zip(("A", "B"), costs):
+                rec = dict(paper=paper, catalyst=catalyst)
+                self.audit.check(m, rec, output(cost=price), paper)
+        self.assertEqual(self.audit.choice_transfer(), dict(multi_candidate_papers=2, changed_first_choice=1,
+                                                            examples=["switch"]))
+        self.assertFalse(any(self.failures.values()))
+
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))
         self.assertNotIn("web_search", a35.stage_additions("feedback"))
