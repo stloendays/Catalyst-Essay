@@ -4,7 +4,7 @@ import math
 import a34
 import development_gate
 
-VERSION = "A35"
+VERSION = "A35.1"
 
 
 def on(h):
@@ -54,6 +54,11 @@ class RecordAudit:
             cost = float(other["cost_usd_per_t"])
             if not math.isfinite(cost) or cost <= 0:
                 raise ValueError(f"invalid cost {cost}")
+            issues = other.get("accounting", {}).get("engineering", {}).get("failures", [])
+            if issues:
+                raise ValueError(issues[0])
+            if not math.isclose(sum(other["parts"].values()), cost, rel_tol=1e-6, abs_tol=1e-6):
+                raise ValueError("contract cost parts do not sum to total")
             feed_check(other, self.rates, f"{tag} contract", self.fees)
         except Exception as exc:  # Per-record boundary for generated model code. Continue scoring other records.
             self.invalid.append(f"{tag} contract: {type(exc).__name__}: {str(exc)[:150]}. "
@@ -70,6 +75,9 @@ class RecordAudit:
 
 
 PROMPT = """
+A35.1: open local data beside model.py with Path(__file__).with_name("sources.csv"). Use the
+purchased_fuel_GJ_per_t returned by unitops.fired_heater. Do not add purchased_energy_GJ_per_t
+again or modify library functions. The reduced input must also close the cost sum and pass engineering.
 A35: check_model applies the feed price floor to the reference and every usable record, including
 the version without paper or idx. Use finite positive costs. Review record_audit in model_check.json
 for cost changes when the evaluation fields alone are available. If a kinetic fit needs paper-specific

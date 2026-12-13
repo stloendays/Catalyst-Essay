@@ -111,7 +111,7 @@ def _entry(mod, name):
         'pump': {'value':'GJ/t'}, 'sensible_heat': {'value':'GJ/t signed heat'},
         'latent_heat': {'value':'GJ/t'}, 'reaction_heat': {'value':'GJ/t signed heat'},
         'stream_lhv': {'value':'GJ/t'},
-        'fired_heater': {k:'GJ/t' for k in ('purchased_energy_GJ_per_t','internal_fuel_GJ_per_t','fuel_fired_GJ_per_t','surplus_internal_fuel_GJ_per_t')},
+        'fired_heater': {k:'GJ/t' for k in ('purchased_fuel_GJ_per_t','purchased_energy_GJ_per_t','internal_fuel_GJ_per_t','fuel_fired_GJ_per_t','surplus_internal_fuel_GJ_per_t')},
         'heat_recovery': {k:'GJ/t' for k in ('recovered_heat_GJ_per_t','remaining_cold_duty_GJ_per_t','surplus_hot_GJ_per_t')},
         'reaction_heat_allocation': {k:'GJ/t' for k in ('reaction_preheat_GJ_per_t','steam_heat_GJ_per_t',
                                     'cooling_duty_GJ_per_t','unmet_preheat_GJ_per_t','reactor_heating_duty_GJ_per_t')},
@@ -137,6 +137,7 @@ def _entry(mod, name):
 MODULES = {} if __name__ == '__main__' else {_e['module_id']: _e for _e in
            [_entry('unitops', n) for n in _DOMAINS] + [_entry('mkm_solver', 'solve'), _entry('design_opt', 'optimize')]}
 if MODULES:
+    MODULES['unitops.fired_heater'].update(version='A35.1', validation='tests_v3/validate_a35.py')
     MODULES['unitops.reaction_heat_allocation'].update(version='A29', validation='tests_v3/validate_a29.py')
     MODULES['mkm_solver.solve']['applicability_domain'] = [dict(field='site_model', op='eq', value='single_site_mean_field')]
     MODULES['design_opt.optimize']['applicability_domain'] = [dict(field='search_method', op='eq', value='local_bounded')]

@@ -98,13 +98,16 @@ def stream_lhv(stream):
 
 def fired_heater(duty_GJ_per_t, internal_fuel_available_GJ_per_t=0.0, efficiency=0.85):
     """Fired heater supplying a process duty. Internal fuel (purge, tail gas, off-gas) is burned first; only the remainder is
-    bought (Douglas 1988, level 5; Smith 2016, ch. 15 onion model). Returns physics-unit fields: purchased_energy_GJ_per_t,
-    internal_fuel_GJ_per_t, fuel_fired_GJ_per_t, surplus_internal_fuel_GJ_per_t."""
+    bought (Douglas 1988, level 5; Smith 2016, ch. 15 onion model). Use purchased_fuel_GJ_per_t for the fuel
+    balance. purchased_energy_GJ_per_t is the same purchase for this fuel-only unit. Count it once.
+    Also returns internal_fuel_GJ_per_t, fuel_fired_GJ_per_t and surplus_internal_fuel_GJ_per_t."""
     if duty_GJ_per_t < 0:
         raise ValueError("a fired heater supplies heat: duty must be >= 0")
     fired = duty_GJ_per_t / efficiency
     internal = min(fired, max(0.0, internal_fuel_available_GJ_per_t))
-    return dict(purchased_energy_GJ_per_t=fired - internal, internal_fuel_GJ_per_t=internal, fuel_fired_GJ_per_t=fired,
+    purchased = fired - internal
+    return dict(purchased_fuel_GJ_per_t=purchased, purchased_energy_GJ_per_t=purchased,
+                internal_fuel_GJ_per_t=internal, fuel_fired_GJ_per_t=fired,
                 surplus_internal_fuel_GJ_per_t=max(0.0, internal_fuel_available_GJ_per_t - internal))
 
 

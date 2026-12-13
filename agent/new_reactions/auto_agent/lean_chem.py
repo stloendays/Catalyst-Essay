@@ -157,7 +157,7 @@ def skeleton(flow):
             call = "unitops.cooling_utility(**p['cooling_utility'])"
             fields.update(service='cooling', cooling_duty_GJ_per_t=None, cooling_medium=None, T_process_out_K=None)
         elif typ == 'furnace':
-            fields.update(duty_GJ_per_t=None, purchased_fuel_GJ_per_t=None, efficiency=None)
+            fields.update(heat_duty_GJ_per_t=None, purchased_fuel_GJ_per_t=None)
             call = "unitops.fired_heater(**p['fired_heater'])"
         elif role == 'heat_integration':
             fields.update(recovered_heat_GJ_per_t=None, hot_duty_GJ_per_t=None, cold_duty_GJ_per_t=None)
@@ -170,6 +170,9 @@ def skeleton(flow):
                   f'    unit = {fields!r}']
         if call:
             lines += [f'    unit.update({call})']
+        if typ == 'furnace':
+            lines += ["    unit['heat_duty_GJ_per_t'] = p['fired_heater']['duty_GJ_per_t']",
+                      "    # Link internal fuel use to the supplying streams in fuel_from_streams_GJ_per_t."]
         if typ == 'separation':
             lines += ["    product, tail = unitops.split(**p['split'])  # TODO wire actual streams"]
         lines += ["    # TODO choose sourced equipment scaling OR an already scaled plant cost share.",

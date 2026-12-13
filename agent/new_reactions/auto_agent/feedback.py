@@ -284,7 +284,7 @@ CHECK_HINTS = {
                                 "electric heating duty",
                                 "no fuel value leaves unburned while process heat is bought",
                                 "f = unitops.fired_heater(duty, internal_fuel_available_GJ_per_t=unitops.stream_lhv(tail_gas)); "
-                                "the tail gas goes to the heater, not to the boundary"),
+                                "send the tail gas to the heater, use f['purchased_fuel_GJ_per_t'] once, and link the fuel streams"),
     "feed_price": _h("out['parts']['feed'] and physics.boundary.in_t_per_t of each reactant",
                       "feed cost >= 0.9 x fresh reactants at prices.json, in USD per t product",
                       "feed = h2_t_per_t * p['price.hydrogen'] * 1000 + co2_t_per_t * p['price.carbon_dioxide']  # USD/kg x 1000"),

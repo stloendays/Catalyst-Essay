@@ -7,13 +7,13 @@ import run_a31_campaign
 
 
 class Development(run_a31_campaign.Campaign):
-    version = "A35"
-    run_tag = "a35"
+    version = "A35.1"
+    run_tag = "a351"
 
     def __init__(self, directory, ref, dev_index):
-        self.rx = directory.name.removeprefix("a35_")
+        self.rx = directory.name.removeprefix(self.run_tag + "_")
         if self.rx not in driver.DEV or directory.parent != driver.RUNS / "_a30_campaign":
-            raise ValueError("Use D:/agent_runs/_a30_campaign/a35_pdh or a35_ch4")
+            raise ValueError("Use D:/agent_runs/_a30_campaign/a351_pdh or a351_ch4")
         super().__init__(directory, ref, dev_index)
 
     def environment(self, phase):

@@ -13,7 +13,7 @@ RX = {"nu": {"H2": -4, "CO2": -1, "CH4": 1, "H2O": 2}}
 
 
 def output(cost=2000., fee=1775.):
-    return dict(cost_usd_per_t=cost, parts=dict(feed=fee),
+    return dict(cost_usd_per_t=cost, parts=dict(feed=fee, other=cost-fee),
                 physics=dict(boundary=dict(in_t_per_t={"H2": .5, "CO2": 2.75})))
 
 
@@ -75,6 +75,46 @@ class Checks(unittest.TestCase):
         self.assertAlmostEqual(self.audit.summary["max_relative_difference"], .1)
         self.assertEqual(self.audit.summary["largest"]["record"], "p#1")
         self.assertFalse(any(self.failures.values()))
+
+    def test_contract_matches_engineering_and_cost_validation(self):
+        invalid = output()
+        invalid["accounting"] = {"engineering": {"failures": ["inconsistent heat balance"]}}
+        inconsistent = output()
+        inconsistent["parts"]["other"] += 1
+        for bad in (invalid, inconsistent):
+            self.audit.check(SimpleNamespace(plant_cost=lambda rec: bad), {}, output(), "p#3")
+        self.assertEqual(len(self.failures["record_portability"]), 2)
+        self.assertEqual(self.audit.summary["paired"], 0)
+
+    def test_heater_accounting(self):
+        import a24
+        import equipment_auto
+        import lean_chem
+        import registry
+        import unitops
+        ns = {}
+        exec(lean_chem.skeleton({"units": [{"type": "furnace", "name": "heater"}]}), ns)
+        heater = ns["UNIT_FUNCTIONS"][0]({
+            "fired_heater": {"duty_GJ_per_t": 10., "efficiency": .8},
+            "plant_cost_share": {"plant_cost_usd": 100., "share": .2}})
+        self.assertEqual(heater["heat_duty_GJ_per_t"], 10.)
+        self.assertEqual(heater["purchased_fuel_GJ_per_t"], 12.5)
+        self.assertEqual(equipment_auto.fuel_purchase(heater), 12.5)
+        a24.fuel_balance([heater], {})
+        available = unitops.stream_lhv({"CO": .03})
+        source = dict(name="purge", material_outlets_kmol_per_t={"tail": {"CO": .03}})
+        flow = {"streams": [{"name": "tail", "from": "purge", "to": "heater", "species": ["CO"]}]}
+        for amount in (available, 0.4 * available):
+            f = unitops.fired_heater(1., amount, .8)
+            self.assertEqual(set(f), set(registry.describe_module("unitops.fired_heater")["outputs"]))
+            self.assertAlmostEqual(equipment_auto.fuel_purchase(f), 1.25-amount)
+            unit = dict(f, name="heater", heat_duty_GJ_per_t=1., fuel_from_streams_GJ_per_t={"tail": amount})
+            a24.fuel_balance([source, unit], flow)
+            with self.assertRaisesRegex(ValueError, "total fired fuel"):
+                a24.fuel_balance([source, dict(unit, purchased_fuel_GJ_per_t=0.)], flow)
+        surplus = unitops.fired_heater(1., 2., .8)
+        self.assertEqual(equipment_auto.fuel_purchase(surplus), 0.)
+        self.assertEqual(surplus["surplus_internal_fuel_GJ_per_t"], .75)
 
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))
