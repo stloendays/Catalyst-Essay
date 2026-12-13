@@ -135,3 +135,17 @@ The next development priority is **V3.3.1 Engineering Audit**, not a new agent a
 The audit first reconciles the model boundary with the D5.9 reference boundary (notably CO2 supply, SNG purification, cooling utilities and methanation-unit-only CAPEX). It then produces per-unit Energy and CAPEX ledgers with independent calculations. Do not alter reference values or tolerances to force a pass.
 
 After the boundary and engineering audit, run at least three independent builds on frozen inputs before making a version-performance claim. V3.4 process-topology optimization and V3.5 decision-aware resource allocation remain future proposals, not implemented capabilities.
+
+## New reaction benchmark candidates (2026-12-13; proposed, not preregistered)
+
+A source-screening dossier has been added for two candidate reactions:
+
+- **OCM — oxidative coupling of methane:** Cruellas et al. (2019) TEA, Stansch et al. (1997) La2O3/CaO 10-step kinetics, and the public CADS high-throughput dataset (12,708 data points, 59 catalysts, 216 conditions, three successive operations).
+- **ODHE — oxidative dehydrogenation of ethane:** Chen et al. (2024) B-CHA TEA and Kuo et al. (2024) B-CHA kinetics, with MoVTeNbO as an independent catalyst-family kinetics comparator.
+
+Full source, data, engineering, A34 compatibility and leakage-screening notes: [OCM / ODHE candidate dossier](candidates/OCM_ODHE_BENCHMARK_CANDIDATES.md).
+
+**Status:** both remain proposed candidates. They are not preregistered, not frozen and have not been run as formal blind tests. Complete source/cache/trace leakage checks, data-sufficiency preflight and supervisor approval before registration.
+
+**Correction to the ODHE source interpretation:** the 79.4 t/h ethylene from 88 t/h ethane and 35 t/h water figures in the 2024 TEA paper belong to its steam-cracking comparator section; do not use them as ODHE feed/throughput.
+
