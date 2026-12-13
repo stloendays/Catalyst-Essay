@@ -140,12 +140,24 @@ After the boundary and engineering audit, run at least three independent builds 
 
 A source-screening dossier has been added for two candidate reactions:
 
-- **OCM — oxidative coupling of methane:** Cruellas et al. (2019) TEA, Stansch et al. (1997) La2O3/CaO 10-step kinetics, and the public CADS high-throughput dataset (12,708 data points, 59 catalysts, 216 conditions, three successive operations).
-- **ODHE — oxidative dehydrogenation of ethane:** Chen et al. (2024) B-CHA TEA and Kuo et al. (2024) B-CHA kinetics, with MoVTeNbO as an independent catalyst-family kinetics comparator.
+- **OCM — oxidative coupling of methane:** Godini et al. (2024) Mn–Na2WO4/SiO2 integrated TEA; Karakaya et al. (2018) non-isothermal Mn/Na2WO4/SiO2 kinetics; CADS HTE (12,708 rows, 59 labels including Blank, 216 conditions). Cruellas 2019 / Stansch 1997 remain secondary La2O3/CaO comparators.
+- **ODHE — oxidative dehydrogenation of ethane:** Chen et al. (2024) B-CHA TEA and Kuo et al. (2024) B-CHA kinetics, plus de Arriba et al. (2022) three-family catalyst comparison, Che-Galicia et al. (2014) MoVTeNbO kinetics and Weis et al. (2026) commercial MoVNbTeOx process-relevant data.
 
 Full source, data, engineering, A34 compatibility and leakage-screening notes: [OCM / ODHE candidate dossier](candidates/OCM_ODHE_BENCHMARK_CANDIDATES.md).
 
-**Status:** both remain proposed candidates. They are not preregistered, not frozen and have not been run as formal blind tests. Complete source/cache/trace leakage checks, data-sufficiency preflight and supervisor approval before registration.
+**Status after source preflight:** both are CONDITIONAL GO for continued data preparation, but neither is preregistered, frozen or run as a formal blind test. OCM has a CADS raw-data redistribution restriction and selectivity-closure diagnostics to reconcile. ODHE has main-text/SI feed-basis and process oxygen-boundary discrepancies to reconcile. Complete source/cache/trace leakage checks and supervisor approval before registration.
 
 **Correction to the ODHE source interpretation:** the 79.4 t/h ethylene from 88 t/h ethane and 35 t/h water figures in the 2024 TEA paper belong to its steam-cracking comparator section; do not use them as ODHE feed/throughput.
 
+
+
+## Source preflight results (2026-12-13)
+
+- [Preflight index](preflight/README.md)
+- [OCM CADS data QA](preflight/OCM_DATA_QA.md)
+- [ODHE source inventory and TEA reconciliation](preflight/ODHE_SOURCE_INVENTORY.md)
+- [Aggregate-only CADS QA script](preflight/ocm_cads_preflight.py)
+
+The CADS dataset is marked “Not for redistribution”; do not commit its raw CSV. The QA script accepts a local CSV and writes only aggregate diagnostics plus a SHA-256 hash.
+
+Both reactions remain CONDITIONAL GO. No A34 task card, price configuration, kinetics module or blind run has been created yet. This is deliberate: resolve source-basis conflicts and finish leakage audit before preregistration.
