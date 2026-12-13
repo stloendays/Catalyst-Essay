@@ -272,13 +272,14 @@ Ask the supervisor to approve the two candidates after reviewing the source doss
 ### OCM
 1. Godini et al. (2024), *Techno-Economic Analysis of Ethylene Adsorptive Separation Using Zeolite 13X in Oxidative Coupling of Methane Integrated Process*, Processes 12(8), 1759. DOI: https://doi.org/10.3390/pr12081759.
 2. Godini et al. (2014), *Performance Analysis of a Porous Packed Bed Membrane Reactor for Oxidative Coupling of Methane*, Energy & Fuels 28, 877–890. DOI: https://doi.org/10.1021/ef402041b.
-3. Karakaya et al. (2018), *A detailed reaction mechanism for oxidative coupling of methane over Mn/Na2WO4/SiO2 catalyst for non-isothermal conditions*, Catalysis Today 312, 10–22. DOI: https://doi.org/10.1016/j.cattod.2018.02.023.
-4. Tiemersma et al. (2012), *A kinetics study for the oxidative coupling of methane on a Mn/Na2WO4/SiO2 catalyst*, Applied Catalysis A: General 433–434, 96–108. DOI: https://doi.org/10.1016/j.apcata.2012.05.002.
-5. Cruellas et al. (2019), Energy Conversion and Management 198, 111789 (secondary La2O3/CaO TEA comparator). DOI: https://doi.org/10.1016/j.enconman.2019.111789.
-6. Stansch, Mleczko & Baerns (1997), Ind. Eng. Chem. Res. 36, 2568–2579 (La2O3/CaO kinetics only). DOI: https://doi.org/10.1021/ie960562k.
-7. Nguyen et al. (2020), *High-Throughput Experimentation and Catalyst Informatics for Oxidative Coupling of Methane*, ACS Catalysis 10, 921–932. DOI: https://doi.org/10.1021/acscatal.9b04293.
-8. CADS public data catalogue: https://cads.eng.hokudai.ac.jp/datamanagement/
-9. 12,708-row HTE OCM dataset: https://cads.eng.hokudai.ac.jp/datamanagement/datasources/21010bbe-0a5c-4d12-a5fa-84eea540e4be/
+3. Godini et al. (2019), *A multi-perspectives analysis of methane oxidative coupling process based on miniplant-scale experimental data*, Chemical Engineering Research and Design 151, 56–69. DOI: https://doi.org/10.1016/j.cherd.2019.08.002.
+4. Karakaya et al. (2018), *A detailed reaction mechanism for oxidative coupling of methane over Mn/Na2WO4/SiO2 catalyst for non-isothermal conditions*, Catalysis Today 312, 10–22. DOI: https://doi.org/10.1016/j.cattod.2018.02.023.
+5. Tiemersma et al. (2012), *A kinetics study for the oxidative coupling of methane on a Mn/Na2WO4/SiO2 catalyst*, Applied Catalysis A: General 433–434, 96–108. DOI: https://doi.org/10.1016/j.apcata.2012.05.002.
+6. Cruellas et al. (2019), Energy Conversion and Management 198, 111789 (secondary La2O3/CaO TEA comparator). DOI: https://doi.org/10.1016/j.enconman.2019.111789.
+7. Stansch, Mleczko & Baerns (1997), Ind. Eng. Chem. Res. 36, 2568–2579 (La2O3/CaO kinetics only). DOI: https://doi.org/10.1021/ie960562k.
+8. Nguyen et al. (2020), *High-Throughput Experimentation and Catalyst Informatics for Oxidative Coupling of Methane*, ACS Catalysis 10, 921–932. DOI: https://doi.org/10.1021/acscatal.9b04293.
+9. CADS public data catalogue: https://cads.eng.hokudai.ac.jp/datamanagement/
+10. 12,708-row HTE OCM dataset: https://cads.eng.hokudai.ac.jp/datamanagement/datasources/21010bbe-0a5c-4d12-a5fa-84eea540e4be/
 
 ### ODHE
 1. Chen, Kuo, Lobo & Ierapetritou (2024), Green Chem. 26, 2903–2911. DOI: https://doi.org/10.1039/D3GC03858K. Open article: https://pubs.rsc.org/en/content/articlehtml/2024/gc/d3gc03858k
