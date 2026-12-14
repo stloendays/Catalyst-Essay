@@ -616,7 +616,127 @@ def lang_factor_total(purchased_equipment_usd, factor, cost_year):
                      lang_factor=factor,size_basis='sum purchased equipment USD',source='Peters Timmerhaus West, Plant Design and Economics 5e ch6; caller supplies factor'))
 
 
+
+# ------------------------------------------------------------------ A36 oxidation pack
+# Flammability limits in air at 25 C, 1 atm, vol % fuel: IEC 60079-20-1 (2010) via chemicals 1.5.2 (chemicals.safety).
+FLAMMABILITY = {
+    "CH4": (4.4, 17.0), "C2H6": (2.4, 15.5), "C2H4": (2.3, 36.0), "C3H6": (2.0, 11.1), "C3H8": (1.7, 10.9),
+    "H2": (4.0, 77.0), "CO": (10.9, 74.0), "CH2CHCHO": (2.8, 31.8), "CH3CHO": (4.0, 60.0), "CH3COOH": (4.0, 19.9),
+    "CH2CHCOOH": (2.4, 8.0), "CH3COCH3": (2.5, 14.3), "CH3OH": (6.0, 36.0), "HCHO": (7.0, 73.0),
+    "CH3CH2CHO": (2.0, 17.0), "CH2CHCH2OH": (2.5, 18.0), "NH3": (15.0, 33.6), "C2H5OH": (3.1, 19.0),
+}
+# Limiting oxygen concentration with N2 as diluent, vol % O2: Crowl, Chem. Eng. Prog. 108(4) (2012) 28, Table 1 (Yaws).
+# Other fuels: LOC = z x LFL (z = mol O2 per mol fuel for complete combustion; Crowl & Louvar, Chemical Process
+# Safety, 3rd ed., 2011, Section 6).
+LOC_N2 = {"CH4": 12.0, "C2H6": 11.0, "C3H8": 11.5, "H2": 5.0, "CO": 5.5, "C2H4": 10.0, "C2H5OH": 10.5,
+          "CH3OH": 10.0, "CH3COCH3": 11.5}
+FLAMMABILITY_SOURCE = ("LFL/UFL in air: IEC 60079-20-1 (2010); LOC: Crowl, CEP 2012 Table 1; temperature: "
+                       "LFL_T = LFL - 0.75/dHc (T-25), UFL_T = UFL + 0.75/dHc (T-25), dHc kcal/mol, T in C; pressure: "
+                       "UFL_P = UFL + 20.6 (log10 P[MPa] + 1) (Crowl & Louvar 2011, Section 6); triangle diagram with "
+                       "the UFL in pure O2 taken as 100 - LFL (no data: conservative, enlarges the flammable zone); "
+                       "N2-based limits used for every inert (conservative for steam and CO2)")
+
+
+def _o2_demand(species):
+    el = formula_elements(species)
+    return el.get("C", 0) + el.get("H", 0) / 4 + el.get("N", 0) * 0 - el.get("O", 0) / 2
+
+
+def _dhc_kcal(species):
+    from unitops import LHV_MJ_PER_KG
+    from physics_gate import formula_mw
+    return LHV_MJ_PER_KG[species] * formula_mw(species) / 4.184
+
+
+def _inside(point, poly):
+    x, y = point
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            inside = not inside
+    return inside
+
+
+def flammability(feed_mol_frac, T_K, P_bar):
+    """Is a fuel/O2/inert mixture inside the flammable zone at T and P? Triangle-diagram approximation (fuel %, O2 %)
+    with Le Chatelier mixing of the fuels in FLAMMABILITY; other species count as inert. Returns the limits at T, P,
+    the mixture point, inside (bool) and the margins."""
+    _positive(T_K=T_K, P_bar=P_bar)
+    y = {s: float(v) for s, v in feed_mol_frac.items()}
+    tot = sum(y.values())
+    if not math.isclose(tot, 1.0, abs_tol=1e-3):
+        raise ValueError(f"feed_mol_frac sums to {tot}, expected 1")
+    o2 = 100 * y.get("O2", 0.0)
+    fuels = {s: 100 * v for s, v in y.items() if s in FLAMMABILITY and v > 0}
+    fuel = sum(fuels.values())
+    unlisted = sorted(s for s, v in y.items() if v > 0 and s not in FLAMMABILITY and s not in
+                      ("O2", "N2", "Ar", "He", "CO2", "H2O"))
+    if not fuels or o2 <= 0:
+        return _result("flammability", inside=False, fuel_pct=fuel, o2_pct=o2, unlisted_species=unlisted,
+                       source=FLAMMABILITY_SOURCE, note="no listed fuel or no oxygen")
+    dT = T_K - 298.15
+    p_mpa = P_bar / 10
+    lfl, ufl, loc, z = {}, {}, {}, {}
+    for s, v in fuels.items():
+        lo, hi = FLAMMABILITY[s]
+        shift = 0.75 / _dhc_kcal(s) * dT
+        lfl[s] = max(0.1 * lo, lo - shift)
+        ufl[s] = hi + shift + (20.6 * (math.log10(p_mpa) + 1) if p_mpa > 0.1 else 0.0)
+        z[s] = _o2_demand(s) if s != "NH3" else 0.75
+        loc[s] = (LOC_N2[s] * lfl[s] / lo) if s in LOC_N2 else z[s] * lfl[s]
+    w = {s: v / fuel for s, v in fuels.items()}
+    lfl_m = 1 / sum(w[s] / lfl[s] for s in w)
+    ufl_m = min(100 - lfl_m, 1 / sum(w[s] / ufl[s] for s in w))
+    z_m = sum(w[s] * z[s] for s in w)
+    loc_m = min(loc.values())
+    nose = (min(max(loc_m / z_m, lfl_m), ufl_m), loc_m)
+    A, D = (lfl_m, 0.209 * (100 - lfl_m)), (lfl_m, 100 - lfl_m)
+    B, C = (ufl_m, 0.209 * (100 - ufl_m)), (100 - lfl_m, lfl_m)
+    inside = o2 > loc_m and _inside((fuel, o2), [nose, A, D, C, B])
+    return _result("flammability", inside=inside, fuel_pct=round(fuel, 4), o2_pct=round(o2, 4),
+                   LFL_pct=round(lfl_m, 3), UFL_air_pct=round(ufl_m, 3), LOC_pct=round(loc_m, 3),
+                   o2_minus_LOC_pct=round(o2 - loc_m, 3), fuel_over_LFL=round(fuel / lfl_m, 3),
+                   T_K=T_K, P_bar=P_bar, unlisted_species=unlisted, source=FLAMMABILITY_SOURCE)
+
+
+# Cryogenic air separation, large plants: 160-500 kWh per t O2 depending on purity, pressure and integration
+# (Air Liquide Engineering & Construction, Large Air Separation Units,
+# https://engineering-technologies.airliquide.com/large-air-separation-units-asu).
+ASU_POWER_KWH_PER_T = (160.0, 500.0)
+
+
+def air_separation(o2_t_per_t, specific_power_kWh_per_t, purity_mol_frac=0.95, P_bar=1.3):
+    """On-site cryogenic ASU: electricity for o2_t_per_t at the cited specific power. Compression above P_bar with
+    compressor(); the capital needs its own published source (method published_unit_cost). Do not also buy O2."""
+    _positive(o2_t_per_t=o2_t_per_t, specific_power_kWh_per_t=specific_power_kWh_per_t, P_bar=P_bar)
+    lo, hi = ASU_POWER_KWH_PER_T
+    if not lo <= specific_power_kWh_per_t <= hi:
+        raise ValueError(f"ASU specific power {specific_power_kWh_per_t} kWh/t O2 outside {lo}-{hi} (cite a source)")
+    if not 0.9 <= purity_mol_frac <= 0.999:
+        raise ValueError("cryogenic ASU purity between 0.90 and 0.999")
+    power = o2_t_per_t * specific_power_kWh_per_t * 3.6e-3
+    return _result("air_separation", "separation", power_GJ_per_t=power, purchased_energy_GJ_per_t=power,
+                   o2_t_per_t=o2_t_per_t, purity_mol_frac=purity_mol_frac, P_bar=P_bar,
+                   source="Air Liquide E&C, Large Air Separation Units (160-500 kWh/t O2)")
+
+
+def cooled_multitubular(duty_GJ_per_h, T_reaction_K, T_coolant_K, U_W_m2K, tube_d_m=0.0254, tube_L_m=6.0):
+    """Wall-cooled multitubular reactor for a strongly exothermic gas-phase reaction: heat-transfer area and tube
+    count for the reaction heat at the cited overall U; coolant molten salt (up to ~870 K) or boiling water. Price the
+    tube bundle with turton_cost('heat_exchanger', area) and credit the raised steam with steam_generation()."""
+    _positive(duty_GJ_per_h=duty_GJ_per_h, U_W_m2K=U_W_m2K, tube_d_m=tube_d_m, tube_L_m=tube_L_m)
+    if not 20.0 <= U_W_m2K <= 500.0:
+        raise ValueError("overall U for a gas-phase fixed bed wall outside 20-500 W/m2/K (cite a source)")
+    dT = T_reaction_K - T_coolant_K
+    if dT <= 5:
+        raise ValueError("coolant must be at least 5 K below the reaction temperature")
+    area = duty_GJ_per_h * 1e9 / 3600 / (U_W_m2K * dT)
+    return _result("cooled_multitubular", "reactor", area_m2=area, n_tubes=math.ceil(area / (math.pi * tube_d_m * tube_L_m)),
+                   heat_removed_GJ_per_h=duty_GJ_per_h, coolant="molten salt" if T_coolant_K > 600 else "boiling water",
+                   T_reaction_K=T_reaction_K, T_coolant_K=T_coolant_K)
+
 UO2_FUNCTIONS = ('cp_mix enthalpy_stream antoine_psat vapor_pressure flash_pt dew_point water_knockout '
  'equilibrium_reactor adiabatic_temperature_rise staged_cooled_reactor pfr_isothermal cstr '
  'catalyst_inventory ergun_pressure_drop membrane_two_component psa_energy absorber_kremser stripper_heat '
- 'distillation_fug heat_exchanger problem_table steam_generation turton_cost cepci lang_factor_total').split()
+ 'distillation_fug heat_exchanger problem_table steam_generation turton_cost cepci lang_factor_total '
+ 'flammability air_separation cooled_multitubular').split()

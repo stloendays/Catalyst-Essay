@@ -162,9 +162,9 @@ class TerminalLedger(unittest.TestCase):
         import a35
         import development_gate
         import run_a36_campaign as c
-        self.assertEqual(development_gate.VERSION, "A36")
+        self.assertTrue(development_gate.at_least(development_gate.VERSION, 36))
         self.assertTrue(a35.on(types.SimpleNamespace(amendment="A36")) and a35.revision_351("A36"))
-        self.assertEqual((c.Campaign.version, c.Campaign.run_tag), ("A36", "a36"))
+        self.assertEqual(c.Campaign.version, development_gate.VERSION)
 
 
 if __name__ == "__main__":

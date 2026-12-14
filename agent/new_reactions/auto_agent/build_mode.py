@@ -1192,6 +1192,12 @@ class BuildMixin:
         if not audit and a34.on(self):                # A34: feed priced from prices.json, records portable
             fails["feed_price"] = a34.feed_price_failures(ref, getattr(m, "REACTION", {}), self.ws)
             fails["record_portability"] = a34.portability_failures(m, recs)
+        import a36
+        if a36.on(self):                              # A36.1: flammability, heat removal, O2 supply of O2-fed reactors
+            try:
+                fails.update(a36.check(ref))
+            except Exception as e:  # noqa: BLE001
+                fails["a36"] = [f"A36.1 oxidation checks could not run: {type(e).__name__}: {str(e)[:200]}"]
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))

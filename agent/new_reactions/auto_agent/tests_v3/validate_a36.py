@@ -178,5 +178,61 @@ class Disabled(unittest.TestCase):
         self.assertNotIn("metal", va)
 
 
+class Oxidation(unittest.TestCase):
+    """A36.1 oxidation pack."""
+
+    def test_flammability_envelope(self):
+        f = ue.flammability
+        self.assertTrue(f({"CH4": 0.10, "O2": 0.189, "N2": 0.711}, 298.15, 1.0)["inside"])     # methane in air
+        self.assertFalse(f({"CH4": 0.03, "O2": 0.204, "N2": 0.766}, 298.15, 1.0)["inside"])    # below the LFL
+        self.assertFalse(f({"CH4": 0.30, "O2": 0.147, "N2": 0.553}, 298.15, 1.0)["inside"])    # beyond the UFL
+        self.assertFalse(f({"CH4": 0.10, "O2": 0.10, "N2": 0.80}, 298.15, 1.0)["inside"])      # below the LOC (12 %)
+        hot = f({"CH4": 0.03, "O2": 0.204, "N2": 0.766}, 1000.0, 1.0)
+        self.assertTrue(hot["inside"] and hot["LFL_pct"] < 3.0, "the LFL falls with temperature")
+        self.assertFalse(f({"C2H6": 0.20, "O2": 0.12, "H2O": 0.68}, 853.15, 1.0)["inside"])    # fuel-rich steam-diluted
+        self.assertFalse(f({"H2": 0.5, "N2": 0.5}, 600.0, 10.0)["inside"])                    # no oxygen
+
+    def test_asu_and_tubes(self):
+        self.assertAlmostEqual(ue.air_separation(4.5, 250)["power_GJ_per_t"], 4.05)
+        with self.assertRaises(ValueError):
+            ue.air_separation(4.5, 100)
+        t = ue.cooled_multitubular(100.0, 600.0, 560.0, 150.0)
+        self.assertAlmostEqual(t["area_m2"], 100e9 / 3600 / (150 * 40), places=6)
+        with self.assertRaises(ValueError):
+            ue.cooled_multitubular(100.0, 600.0, 598.0, 150.0)
+
+    def plant(self, **reactor):
+        base = dict(T_K=853.15, P_bar=1.0, feed_mol_frac={"C2H6": 0.20, "O2": 0.12, "H2O": 0.68},
+                    inlet_kmol_per_t={"C2H6": 50.0, "O2": 30.0, "H2O": 170.0}, heat_duty_GJ_per_t=-4.0)
+        base.update(reactor)
+        return dict(physics=dict(reactor=base, boundary=dict(in_t_per_t={"C2H6": 1.2}), units=[]))
+
+    def test_checks(self):
+        import a36
+        self.assertTrue(a36.on(SimpleNamespace(amendment="A36.1")) and not a36.on(SimpleNamespace(amendment="A36")))
+        none = a36.check(dict(physics=dict(reactor=dict(feed_mol_frac={"CO2": 0.25, "H2": 0.75}, T_K=500, P_bar=50))))
+        self.assertFalse(any(none.values()), "no O2 in the feed: inactive")
+        ref = self.plant()
+        rise = a36.adiabatic_rise(ref["physics"]["reactor"])
+        self.assertGreater(rise, 150)
+        out = a36.check(ref)
+        self.assertEqual(out["flammability"], [])
+        self.assertEqual(len(out["oxidation_heat_removal"]), 1)
+        ok = self.plant(heat_removal=dict(type="multitubular_molten_salt", U_W_m2K=150.0, coolant_T_K=830.0))
+        self.assertEqual(a36.check(ok)["oxidation_heat_removal"], [])
+        ocm = self.plant(T_K=1123.15, P_bar=10.0, feed_mol_frac={"CH4": 0.6, "O2": 0.2, "N2": 0.2},
+                         heat_removal=dict(type="fluidized_bed"))
+        self.assertEqual(len(a36.check(ocm)["flammability"]), 1)
+        ocm["physics"]["reactor"]["flammability_basis"] = dict(measures="distributed O2 feed", source="https://doi.org/10.1/x")
+        self.assertEqual(a36.check(ocm)["flammability"], [])
+        both = self.plant(heat_removal=dict(type="fluidized_bed"))
+        both["physics"]["boundary"]["in_t_per_t"]["O2"] = 0.6
+        both["physics"]["units"] = [dict(name="Air separation unit", type="separation", power_GJ_per_t=4.0)]
+        self.assertEqual(len(a36.check(both)["oxygen_supply"]), 1)
+        both["physics"]["boundary"]["in_t_per_t"].pop("O2")
+        both["physics"]["units"][0]["power_GJ_per_t"] = 0
+        self.assertEqual(len(a36.check(both)["oxygen_supply"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

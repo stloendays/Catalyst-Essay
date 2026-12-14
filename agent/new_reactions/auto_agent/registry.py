@@ -168,6 +168,10 @@ if MODULES:
         'turton_cost': {'capex_usd':'USD installed','capex_basis':'method, cost_year, installed, size_basis, source'},
         'cepci': {'index':'dimensionless','year':'year'},
         'lang_factor_total': {'capex_usd':'USD installed','capex_basis':'method, cost_year, installed, size_basis, source'},
+        'flammability': {'inside':'bool','LFL_pct':'vol % fuel','UFL_air_pct':'vol % fuel','LOC_pct':'vol % O2',
+                         'o2_minus_LOC_pct':'vol % O2','fuel_over_LFL':'dimensionless'},
+        'air_separation': {'power_GJ_per_t':'GJ/t electricity','o2_t_per_t':'t/t'},
+        'cooled_multitubular': {'area_m2':'m2','n_tubes':'count','heat_removed_GJ_per_h':'GJ/h'},
     }
     _input_units = dict(stream='kmol/t species mapping',feed='kmol/t (reactors with rate laws: kmol/h)',T='K',P='bar absolute',
                         reference_T='K',bracket='K pair',rate_fn='callable: flows kmol/h, T K, P bar -> rates kmol/m3/h',
@@ -176,7 +180,10 @@ if MODULES:
                         production='kg/h',rate='kg/kgcat/h',deactivation='cycle mean activity fraction',
                         P_ads='bar absolute',P_des='bar absolute',P_feed='bar absolute',P_permeate='bar absolute',P_required='bar absolute',
                         streams='list {Tin:K,Tout:K,CP_kW_K:kW/K}',henry_bar='species H=p/x, bar at specified T and solvent',
-                        purchased_equipment_usd='mapping of purchase costs USD, common declared cost_year')
+                        purchased_equipment_usd='mapping of purchase costs USD, common declared cost_year',
+                        feed_mol_frac='species mole fractions summing to 1',P_bar='bar absolute',o2_t_per_t='t O2 per t product',
+                        specific_power_kWh_per_t='kWh per t O2 (cited)',purity_mol_frac='mol fraction',
+                        duty_GJ_per_h='GJ/h',U_W_m2K='W/m2/K (cited)',tube_d_m='m',tube_L_m='m')
     for name in UO2_FUNCTIONS:
         fn = getattr(importlib.import_module('unitops'),name)
         doc = inspect.getdoc(fn)
