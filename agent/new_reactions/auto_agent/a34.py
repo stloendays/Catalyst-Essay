@@ -24,8 +24,8 @@ FEED_FLOOR = 0.9
 RECORD_CONTRACT = ("T_K", "P_bar", "X", "S", "r", "y_key", "y_cofeed", "components", "t_cycle_h", "catalyst")
 PORTABILITY_SAMPLE = 8
 # species -> prices.json item
-PRICED_SPECIES = {"H2": "hydrogen", "CO2": "carbon_dioxide", "C3H8": "propane", "NH3": "ammonia", "C2H5OH": "ethanol",
-                  "CH3CH2OH": "ethanol"}
+import fresh_feed
+PRICED_SPECIES = dict(fresh_feed.COMMODITIES, C2H5OH="ethanol", CH3CH2OH="ethanol")   # A36: one map, in fresh_feed
 TO_USD_PER_T = {"USD/t": 1.0, "USD/kg": 1000.0}
 FLOWSHEET_STAGES = ("parameters", "mechanism_kinetics", "model_code", "model_checks", "atomic_model", "feedback")
 
@@ -55,9 +55,10 @@ def feed_price_failures(ref, reaction, ws):
         if v >= 0 or item not in prices or not fed.get(s):
             continue
         unit = prices[item].get("unit")
-        if unit not in TO_USD_PER_T:
+        factor = fresh_feed.per_tonne(s, prices[item])
+        if factor is None:
             continue
-        usd = float(fed[s]) * float(prices[item]["value"]) * TO_USD_PER_T[unit]
+        usd = float(fed[s]) * float(prices[item]["value"]) * factor
         floor += usd
         rows.append(f"{s} {float(fed[s]):.4g} t/t x {prices[item]['value']} {unit} = {usd:.4g} USD/t")
     if floor <= 0 or feed >= FEED_FLOOR * floor:

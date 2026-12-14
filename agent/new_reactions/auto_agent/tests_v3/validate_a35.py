@@ -25,7 +25,7 @@ class Checks(unittest.TestCase):
         self.audit = a35.RecordAudit(RX, Path(__file__).resolve().parents[1], self.failures)
 
     def test_version(self):
-        self.assertEqual(development_gate.VERSION, a35.VERSION)
+        self.assertTrue(development_gate.at_least(development_gate.VERSION, 35))   # A36 keeps the A35 checks
         self.assertFalse(a35.on(SimpleNamespace(amendment="A34")))
         self.assertTrue(a35.on(SimpleNamespace(amendment=development_gate.VERSION)))
 

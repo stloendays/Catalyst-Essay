@@ -10,7 +10,11 @@ from thermo import Chemical  # noqa: E402
 
 NAMES = {"H2": "hydrogen", "CH4": "methane", "C2H6": "ethane", "C2H4": "ethylene", "C3H8": "propane", "C3H6": "propylene",
          "CO": "carbon monoxide", "CO2": "carbon dioxide", "H2O": "water", "NH3": "ammonia", "N2": "nitrogen", "O2": "oxygen",
-         "C2H5OH": "ethanol", "CH3OH": "methanol", "Ar": "argon"}
+         "C2H5OH": "ethanol", "CH3OH": "methanol", "Ar": "argon",
+         # A36 species by CAS number (structural-formula keys)
+         "CH2CHCHO": "107-02-8", "HOCH2CHOHCH2OH": "56-81-5", "CH2CHCOOH": "79-10-7", "CH3COOH": "64-19-7",
+         "CH3COCH2OH": "116-09-6", "CH3CHO": "75-07-0", "HCHO": "50-00-0", "CH3CH2CHO": "123-38-6",
+         "CH2CHCH2OH": "107-18-6", "CH3COCH3": "67-64-1"}
 out = {}
 for s in THERMO:
     c, T = Chemical(NAMES[s]), 700.0

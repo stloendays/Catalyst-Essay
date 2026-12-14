@@ -75,10 +75,10 @@ class Campaign(run_a31_campaign.Campaign):
         self.parallel(driver.DEV)
         self.freeze()
         self.status("blind", "Development verified. Historical reaction series registered.")
-        self.parallel(driver.ORDER)
-        for rx in driver.ORDER:
+        self.parallel(self.order)
+        for rx in self.order:
             self.score(rx)
-        complete = all(self.state["scores"][rx]["status"] == "complete" for rx in driver.ORDER)
+        complete = all(self.state["scores"][rx]["status"] == "complete" for rx in self.order)
         self.status("complete" if complete else "attention", "All builds ended. See scores for eligible counts.")
 
 

@@ -156,7 +156,7 @@ def _equal_cost_target(property_name, plant, lab, substituted_cost, cost_at_poin
     return dict(field=field, value=value, bracket=[lo, hi], residual_usd_per_t=difference)
 
 
-def _property_test(m, lab, plant, *, crossover=False):
+def _property_test(m, lab, plant, *, crossover=False, disabled=()):
     """Equalise one recorded property in the cheaper option. Keep the model's realised plant point fixed."""
     from a25 import engineering_costed
 
@@ -186,7 +186,7 @@ def _property_test(m, lab, plant, *, crossover=False):
         if c is None or not math.isclose(c, row["cost"], rel_tol=1e-7, abs_tol=1e-7):
             return dict(result, status="original costs or operating points did not reproduce")
     for group, fields in a22_metrics.GROUPS.items():
-        if all(lab.get(k) == plant.get(k) for k in fields):
+        if group in disabled or all(lab.get(k) == plant.get(k) for k in fields):
             continue
         if group == "stability" and any(number(r.get("t_cycle_h")) is None for r in (lab, plant)):
             continue
@@ -208,7 +208,7 @@ def _property_test(m, lab, plant, *, crossover=False):
     return dict(result, status="evaluated")
 
 
-def matched_choices(m, rows, *, amendment=VERSION, matched_groups=None):
+def matched_choices(m, rows, *, amendment=VERSION, matched_groups=None, disabled=()):
     """Compare productivity and plant cost within a paper and reported lab/realised plant settings."""
     groups, excluded = defaultdict(list), Counter()
     for row in rows:
@@ -253,7 +253,8 @@ def matched_choices(m, rows, *, amendment=VERSION, matched_groups=None):
         result["example"] = dict(selection="lower median switch by USD/t", paper=key[0], conditions=conditions,
                                  lab_choice=_point(lab), plant_choice=_point(plant), lab_rate_record=_point(rate),
                                  gap_usd_per_t=gap, gap_pct=100 * gap / plant["cost"],
-                                 property_test=_property_test(m, lab, plant, crossover=amendment >= DECISION_VERSION))
+                                 property_test=_property_test(m, lab, plant, crossover=amendment >= DECISION_VERSION,
+                                                               disabled=disabled))
         if amendment >= ACCOUNT_VERSION:
             result["example"]["cost_bridge"] = cost_bridge(lab, plant)
     return result

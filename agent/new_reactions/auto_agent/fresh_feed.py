@@ -5,8 +5,23 @@ import csv
 import math
 
 
-COMMODITIES = {"CO2": "carbon_dioxide", "H2": "hydrogen", "C3H8": "propane", "NH3": "ammonia"}
+# The one species -> prices.json map (a34.feed_price and the A35 record audit use it too). A36: feeds of the new reactions.
+COMMODITIES = {"CO2": "carbon_dioxide", "H2": "hydrogen", "C3H8": "propane", "NH3": "ammonia",
+               "C2H6": "ethane", "C3H6": "propylene", "O2": "oxygen", "CH4": "natural_gas",
+               "HOCH2CHOHCH2OH": "glycerol_crude"}
 TO_PER_TONNE = {"USD/t": 1.0, "USD/kg": 1000.0}
+# Fuel priced per GJ: Henry Hub is quoted on the higher heating value; CH4 HHV 55.5 GJ/t (890.6 kJ/mol, NIST)
+HHV_GJ_PER_T = {"CH4": 55.5}
+
+
+def per_tonne(species, entry):
+    """Factor from the price table's unit to USD per t of this species, or None when the unit cannot be converted."""
+    unit = (entry or {}).get("unit")
+    if unit in TO_PER_TONNE:
+        return TO_PER_TONNE[unit]
+    if unit == "USD/GJ" and species in HHV_GJ_PER_T:
+        return HHV_GJ_PER_T[species]
+    return None
 
 
 def parameters(path):
@@ -33,7 +48,7 @@ def account(boundary, prices, inputs, price_parameters):
             continue
         key = COMMODITIES.get(species)
         entry = prices.get(key) or {}
-        factor = TO_PER_TONNE.get(entry.get("unit"))
+        factor = per_tonne(species, entry)
         if factor is None:
             missing.append(species)
             continue

@@ -21,10 +21,9 @@ RUNS = Path(os.environ.get("AGENT_RUNS", "D:/agent_runs"))
 POLICY = RUNS / "_route_policy_blind3.json"
 VERSION = "A27.6"
 MODEL = "gpt-5.6-sol"
-DEV = {
-    "pdh": ("non-oxidative propane dehydrogenation to propylene (C3H8 -> C3H6 + H2)", []),
-    "ch4": ("CO2 methanation to synthetic natural gas (CO2 + 4 H2 -> CH4 + 2 H2O)", ["--atomic"]),
-}
+sys.path.insert(0, str(REVIEW))
+import reactions  # noqa: E402  A36: development reactions, questions and evaluators from reactions.json
+DEV = {rx: (reactions.REACTIONS[rx]["question"], reactions.flags(rx)) for rx in reactions.development()}
 ORDER = ("nh3dec", "nh3", "meoh")
 SUFFIXES = ("", "b", "c")
 NOWIN = subprocess.CREATE_NO_WINDOW
@@ -102,6 +101,7 @@ class Campaign:
         self.directory = directory
         self.ref = git("rev-parse", ref)
         self.dev_names = {rx: f"{rx}_{self.run_tag}_d{dev_index}" for rx in DEV}
+        self.order = tuple(getattr(self, "order", ORDER))
         self.previous = read(REVIEW / "holdout" / self.base_registration)
         self.source = directory / f"source_{self.ref[:10]}"
         self.runtime = self.source / SUBTREE
@@ -136,7 +136,7 @@ class Campaign:
             z.extractall(self.source, members)
             holdout = self.runtime / "holdout"
             holdout.mkdir(exist_ok=True)
-            for rx in (*DEV, *ORDER):
+            for rx in (*DEV, *self.order):
                 name = f"{rx}.json"
                 selector = json.loads(z.read(f"{SUBTREE.as_posix()}/holdout/{name}"))
                 write(holdout / name, {key: selector[key] for key in IDENTIFIERS if key in selector})
@@ -214,6 +214,10 @@ class Campaign:
                 return attempt
         raise RuntimeError(f"{base}: interruption retries exhausted")
 
+    def tasks(self, prior):
+        """Registered tasks of this campaign's test reactions (historical series: the base registration's text)."""
+        return {rx: prior["tasks"][rx] if rx in prior.get("tasks", {}) else reactions.task(rx) for rx in self.order}
+
     def freeze(self):
         prior = self.previous
         file = REVIEW / "holdout" / self.registration
@@ -247,11 +251,11 @@ class Campaign:
             path: digest(REVIEW / path) for path in prior.get("scoring_sha256", prior.get("frozen_sha256", {}))
             if (REVIEW / path).is_file()
         }
-        plan = [dict(slot=f"{rx}_{self.run_tag}_r{i}", reaction=rx, trial=i) for rx in ORDER for i in (1, 2, 3)]
+        plan = [dict(slot=f"{rx}_{self.run_tag}_r{i}", reaction=rx, trial=i) for rx in self.order for i in (1, 2, 3)]
         self.frozen = dict(id=f"{self.version}-BLIND3", written=datetime.now().isoformat(timespec="seconds"),
                            base=self.base_registration, implementation=self.ref, harness_sha256=harness,
                            agent=dict(prior["agent"], literature_pool=self.literature_pool),
-                           tasks=prior["tasks"], slots=plan, development=evidence,
+                           tasks=self.tasks(prior), slots=plan, development=evidence,
                            shared_within_reaction=self.shared_within_reaction,
                            scheduling=self.scheduling,
                            runtime_sha256=files, scoring_sha256=score_files)
@@ -302,9 +306,9 @@ with contextlib.redirect_stdout(sys.stderr):
                     if row["status"] == "finished" and row["model_check"] is True and audit.get("eligible") is True:
                         eligible.append(row["workspace"])
                 if eligible:
-                    if rx == "nh3dec":
-                        evaluate = "import sys; from evaluate_builds import main; main('nh3dec', sys.argv[2:], output_dir=sys.argv[1])"
-                        score_command(["-c", evaluate, str(self.results), *eligible])
+                    if reactions.REACTIONS[rx]["evaluation"] == "tea_targets":   # A36: nh3dec and the new reactions
+                        evaluate = "import sys; from evaluate_builds import main; main(sys.argv[1], sys.argv[3:], output_dir=sys.argv[2])"
+                        score_command(["-c", evaluate, rx, str(self.results), *eligible])
                     else:
                         score_command(["blind_eval.py", rx, *eligible, "--output-dir", str(self.results)])
                 if len(eligible) >= 2:
@@ -325,13 +329,13 @@ with contextlib.redirect_stdout(sys.stderr):
                 raise RuntimeError(f"{result['run']} failed the prospective development gate")
         self.freeze()
         self.status("blind", f"{self.version} locked; starting nine blind slots.")
-        for rx in ORDER:
+        for rx in self.order:
             target = self.frozen["tasks"][rx]
             for slot in self.frozen["slots"]:
                 if slot["reaction"] == rx:
                     self.build("blind", slot["slot"], rx, target["reaction"], target["flags"])
         # Score after every build has ended. Scoring artifacts are kept outside build and cache paths.
-        for rx in ORDER:
+        for rx in self.order:
             self.score(rx)
         complete = all(row["status"] == "complete" for row in self.state["scores"].values())
         self.status("complete" if complete else "attention", "All nine blind slots ended; " +

@@ -90,6 +90,59 @@ def _json(p, default=None):
 
 
 # ------------------------------------------------------------------ task card
+# A36 (user 2026-12-14): a reaction can switch off catalyst property groups it does not need. The task card lists them
+# under disabled_properties; the analysis skips them and plant_cost must not depend on their record fields.
+DISABLEABLE = {"activity": ("r",), "stability": ("t_cycle_h",), "metal": ("components",)}
+DISABLED_TEXT = {"activity": "catalyst activity (the measured rate r): size the reactor from the design residence time "
+                             "or space velocity, not from each record's rate",
+                 "stability": "catalyst stability (t_cycle_h): no catalyst life or regeneration cycle per record",
+                 "metal": "catalyst composition (components): no per-catalyst metal cost"}
+
+
+def disabled(card):
+    """Property groups switched off by the task card (validated against DISABLEABLE)."""
+    groups = tuple((card or {}).get("disabled_properties") or ())
+    unknown = [g for g in groups if g not in DISABLEABLE]
+    if unknown:
+        raise ValueError(f"task card disabled_properties {unknown}: choose from {sorted(DISABLEABLE)}")
+    return groups
+
+
+def _perturbed(rec, group):
+    field, = DISABLEABLE[group]
+    x = dict(rec)
+    if group == "metal":
+        x[field] = []
+    else:
+        try:
+            x[field] = float(rec.get(field)) * 2 if rec.get(field) not in (None, "") else 1000.0
+        except (TypeError, ValueError):
+            x[field] = 1000.0
+    return x
+
+
+def disabled_failures(m, ref, groups):
+    """plant_cost of the reference record must not change when a disabled group's field changes."""
+    rec = (ref or {}).get("record")
+    if not groups or not isinstance(rec, dict):
+        return []
+    base = ref.get("cost_usd_per_t")
+    fails = []
+    for g in groups:
+        field, = DISABLEABLE[g]
+        try:
+            c = m.plant_cost(_perturbed(rec, g))["cost_usd_per_t"]
+        except Exception as e:  # noqa: BLE001
+            fails.append(f"{g} is disabled for this reaction, but plant_cost fails when record field {field} changes "
+                         f"({type(e).__name__}: {str(e)[:120]}); the model must not read {field}")
+            continue
+        if not (isinstance(c, (int, float)) and isinstance(base, (int, float))
+                and abs(c - base) <= 1e-9 * max(1.0, abs(base))):
+            fails.append(f"{g} is disabled for this reaction, but the reference cost moves from {base} to {c} USD/t when "
+                         f"record field {field} changes; remove {field} from plant_cost")
+    return fails
+
+
 def install(h, build_key):
     """Copy the task card and the kinetics helper into the workspace; return the prompt text for the card."""
     src = CARD_DIR / f"{build_key}.json"
@@ -119,6 +172,9 @@ def card_text(card):
                  "feed burned and counted in the feed), recovered heat or electricity")
     else:
         L.append("- purchased fuel is allowed at the price-table price")
+    for g in disabled(card):
+        L.append(f"- not used for this reaction: {DISABLED_TEXT[g]}. plant_cost must give the same cost whatever this "
+                 "field holds; records may leave it empty")
     if card.get("note"):
         L.append("- " + card["note"])
     L.append("Cite these as type=published with source 'task_card.json' and location the card field.")
@@ -675,8 +731,11 @@ def check(h, m, ref, recs):
            "task_card": card_failures(card, ref) + basis_failures(card, _json(h.ws / "basis.json", {}) or {})}
     if getattr(h, "amendment", "") < "A27.6":
         out["high_impact_sources"] = __import__("a22_impact").high_assumptions(h.ws)
-    live, spread = transfer_failures(m, recs, ref)
-    out["activity_transfer"], out["transfer_spread"] = live, spread
+    off = disabled(card)
+    if "activity" not in off:          # A36: no rate transfer check when activity is switched off
+        live, spread = transfer_failures(m, recs, ref)
+        out["activity_transfer"], out["transfer_spread"] = live, spread
+    out["disabled_properties"] = disabled_failures(m, ref, off)
     sp = h.ws / "sources.csv"
     if sp.exists():
         with sp.open(encoding="utf-8") as fh:

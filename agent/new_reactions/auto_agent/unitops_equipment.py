@@ -74,6 +74,27 @@ ANTOINE = {
  'C2H6': [(135.74,199.91,3.93835,659.739,-16.719)],
  'C3H8': [(166.02,231.41,4.01158,834.26,-22.763),(230.6,320.7,3.98292,819.296,-24.417)],
 }
+# A36: wide-range vapour pressure where no NIST Antoine row covers the process temperature (C2 splitter ~250 K,
+# C3 splitter ~320 K, acrolein absorber, glycerol vaporiser). Used only after the NIST rows. Tmax is the critical point.
+# DIPPR101: P/Pa = exp(C1 + C2/T + C3 ln T + C4 T**C5), Perry's 8e Table 2-8. PPDS3: ln(P/Pc) = (Tc/T)(A tau +
+# B tau**1.5 + C tau**2.5 + D tau**5), tau = 1 - T/Tc, VDI Heat Atlas (glycerol). Data via chemicals 1.5.2.
+PSAT_WIDE = {
+ 'C2H4': ('DIPPR101', 104.0, 282.34, (53.963, -2443.0, -5.5643, 1.9079e-05, 2.0)),
+ 'C3H6': ('DIPPR101', 87.89, 364.85, (43.905, -3097.8, -3.4425, 9.9989e-17, 6.0)),
+ 'C2H6': ('DIPPR101', 90.35, 305.32, (51.857, -2598.7, -5.1283, 1.4913e-05, 2.0)),
+ 'C3H8': ('DIPPR101', 85.47, 369.83, (59.078, -3492.6, -6.0669, 1.0919e-05, 2.0)),
+ 'CH4': ('DIPPR101', 90.69, 190.56, (39.205, -1324.4, -3.4366, 3.1019e-05, 2.0)),
+ 'CH2CHCHO': ('DIPPR101', 185.45, 506.0, (138.4, -7122.7, -19.638, 0.026447, 1.0)),
+ 'HOCH2CHOHCH2OH': ('PPDS3', 291.45, 850.05, (-6.94758, -0.33345, -5.98569, -1.33011, 850.05, 75.0)),
+ 'CH2CHCOOH': ('DIPPR101', 286.15, 615.0, (46.745, -6587.1, -3.2208, 5.2253e-07, 2.0)),
+ 'CH3COOH': ('DIPPR101', 289.81, 591.95, (53.27, -6304.5, -4.2985, 8.8865e-18, 6.0)),
+ 'CH3CHO': ('DIPPR101', 150.15, 466.0, (193.69, -8036.7, -29.502, 0.043678, 1.0)),
+ 'HCHO': ('DIPPR101', 181.15, 408.0, (101.51, -4917.2, -13.765, 0.022031, 1.0)),
+ 'CH3COCH3': ('DIPPR101', 178.45, 508.2, (69.006, -5599.6, -7.0985, 6.2237e-06, 2.0)),
+ 'CH3CH2CHO': ('DIPPR101', 170.0, 504.4, (80.581, -5896.1, -8.9301, 8.2236e-06, 2.0)),
+}
+PSAT_WIDE_SOURCE = {'DIPPR101': "Perry's Chemical Engineers' Handbook 8e, Table 2-8 (DIPPR EQ 101)",
+                    'PPDS3': 'VDI Heat Atlas 2e, PPDS vapour pressure equation 3'}
 CAS = dict(H2O='7732185', CH3OH='67561', NH3='7664417', C2H5OH='64175',
            CH4='74828', C2H6='74840', C3H8='74986', CO2='124389')
 # Critical data and acentric factor: Poling et al., Properties of Gases and
@@ -88,6 +109,15 @@ def antoine_psat(species, T):
     _positive(T=T)
     rows = ANTOINE.get(species, [])
     row = next((r for r in rows if r[0] <= T <= r[1]), None)
+    if row is None and species in PSAT_WIDE and PSAT_WIDE[species][1] <= T <= PSAT_WIDE[species][2]:
+        form, _, _, c = PSAT_WIDE[species]
+        if form == 'DIPPR101':
+            p = math.exp(c[0] + c[1]/T + c[2]*math.log(T) + c[3]*T**c[4]) / 1e5
+        else:
+            a, b, cc, dd, tc, pc = c
+            tau = 1 - T/tc
+            p = pc*math.exp(tc/T*(a*tau + b*tau**1.5 + cc*tau**2.5 + dd*tau**5))
+        return _result('antoine_psat', P_sat_bar=p, T_K=T, source=PSAT_WIDE_SOURCE[form], correlation=form)
     if row is None:
         raise ValueError(f'no liquid Antoine fit for {species} at {T} K; use vapor_pressure for CO2')
     _,_,a,b,c = row
@@ -118,7 +148,8 @@ def _k_values(stream,T,P,henry_bar=None):
         if henry_bar and s in henry_bar:
             _positive(Henry=henry_bar[s])
             k[s] = henry_bar[s]/P
-        elif s in PERMANENT or (s=='CO2' and T>=CO2_CRITICAL[0]) or (s=='CH4' and T>=190.564):
+        elif s in PERMANENT or (s=='CO2' and T>=CO2_CRITICAL[0]) or (s=='CH4' and T>=190.564) \
+                or (s in PSAT_WIDE and T > PSAT_WIDE[s][2]):   # A36: above the critical point, like CH4
             k[s] = 1e12  # insoluble ideal gas, explicitly no dissolution model
         else:
             k[s] = vapor_pressure(s,T)['P_sat_bar']/P

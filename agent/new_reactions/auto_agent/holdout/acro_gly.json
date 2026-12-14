@@ -1,0 +1,130 @@
+{
+ "rxn": "acro_gly",
+ "written": "2026-12-14",
+ "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). Glycerol dehydration TEAs: Yang 2022 and Banu 2015. Pala-Rosas 2021 (five HY zeolites, deactivation), Corma 2008 and Kongpatpanich 2011 are allowed inputs.",
+ "sources": [
+  {
+   "name": "Yang et al., Chem. Eng. Technol. 2022 (glycerol route in the same framework, 40 kt/y)",
+   "url": "https://doi.org/10.1002/ceat.202100575"
+  },
+  {
+   "name": "Banu, Bumbac, Bildea, Bozga et al., Environ. Eng. Manag. J. 2015 (glycerol to acrolein plant, 100 kt/y, riser with continuous regeneration)",
+   "url": ""
+  }
+ ],
+ "dois": [
+  "10.1002/ceat.202100575"
+ ],
+ "url_fragments": [
+  "ceat.202100575",
+  "stloendays",
+  "catalyst-essay",
+  "catalyst_economic_leverage"
+ ],
+ "keyword_sets": [
+  [
+   "glycerin to acrolein",
+   "can renewable processes challenge"
+  ],
+  [
+   "jingfeng yang",
+   "long huang",
+   "acrolein"
+  ],
+  [
+   "huangl@bipt.edu.cn"
+  ],
+  [
+   "faa process",
+   "po process",
+   "gta process"
+  ],
+  [
+   "32893.95",
+   "circulating nitrogen"
+  ],
+  [
+   "design and performance evaluation of a plant for glycerol conversion to acrolein"
+  ],
+  [
+   "banu",
+   "bildea",
+   "acrolein"
+  ],
+  [
+   "1.13 eur/kg",
+   "acrolein"
+  ],
+  [
+   "i_banu@chim.upb.ro"
+  ],
+  [
+   "posdru/159/1.5/s/132395"
+  ],
+  [
+   "reactor-regenerator system",
+   "glycerol",
+   "645"
+  ],
+  [
+   "catalyst economic leverage"
+  ],
+  [
+   "three optima",
+   "atomic optimum",
+   "industrial optimum"
+  ]
+ ],
+ "targets": {
+  "glycerol per t acrolein": {
+   "quantity": "boundary_in:HOCH2CHOHCH2OH",
+   "value": 2.12,
+   "tol": 0.15,
+   "definition": "glycerol (contained) entering the battery limit, t per t acrolein",
+   "source": "Yang 2022 SI Table S3: reactor feed 32,893.95 kg/h at glycerin 0.3228 per 5,000 kg/h acrolein (computed); stoichiometric minimum 1.643; tolerance draft"
+  }
+ },
+ "reported_not_gated": {
+  "manufacturing cost": {
+   "value": 8974,
+   "unit": "CNY/t acrolein",
+   "source": "Yang 2022 abstract; glycerol 3,800 CNY/t; fixed assets 3,909 x 10^4 CNY"
+  },
+  "Banu plant": {
+   "value": {
+    "cost_EUR_per_kg": 1.13,
+    "glycerol_t_per_t": 4.5,
+    "selectivity": 0.44,
+    "regenerator_T_K": 918.15,
+    "capital_EUR": 937000000.0
+   },
+   "unit": "",
+   "source": "Banu 2015 Sections 3-4 and Tables 7-9 (glycerol 400 EUR/t)"
+  },
+  "reactor": {
+   "value": {
+    "T_in_K": 473.15,
+    "T_out_K": 503.15,
+    "P_bar": 1.0,
+    "per_pass_conversion": 0.999,
+    "acrolein_yield": 0.782,
+    "duty_MJ_per_h": 10374
+   },
+   "unit": "",
+   "source": "Yang 2022 SI Tables S3, S4"
+  },
+  "heat and power": {
+   "value": {
+    "heat_GJ_per_t": 10.1,
+    "electricity_kWh_per_t": 106
+   },
+   "unit": "per t acrolein",
+   "source": "Yang 2022 SI heater, reboiler, reactor and pump duties (summed)"
+  }
+ },
+ "pass_rule": {
+  "min_within": 1,
+  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+ }
+}

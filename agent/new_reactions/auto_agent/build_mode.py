@@ -1287,8 +1287,11 @@ class BuildMixin:
                 for lab in ("productivity", "conversion", "selectivity")}
         # one-at-a-time attribution: swap one property of the reference to the record's value (reference as a record)
         base = dict(ref["record"])          # the reference catalyst as a plant_cost input (contract)
+        import a22
+        off = a22.disabled(a22._json(self.ws / a22.CARD_FILE))   # A36: property groups the task card switches off
         props = {"selectivity": ("S",), "activity": ("X", "r", "y_key", "y_cofeed", "P_bar"), "temperature": ("T_K",),
                  "stability": ("t_cycle_h",), "metal": ("components",)}
+        props = {k: v for k, v in props.items() if k not in off and not (k == "temperature" and "activity" in off)}
         attr = {k: 0.0 for k in props}
         attr_costed = dict.fromkeys(props, 0)
         baseline = m.plant_cost(base)
@@ -1312,6 +1315,8 @@ class BuildMixin:
         el = {}
         for name, field, step in (("+1 pt selectivity", "S", lambda v: min(1.0, v + 0.01)),
                                   ("activity x2", "r", lambda v: v * 2)):
+            if name == "activity x2" and "activity" in off:
+                continue
             try:                                       # A33: a record read from records.csv holds strings
                 out = m.plant_cost(dict(base, **{field: step(float(base[field]))}))
                 if fresh:
@@ -1341,10 +1346,10 @@ class BuildMixin:
                                          lab_pressure_reported=bool(best.lab_pressure_reported),
                                          plant_T_K=float(best.plant_T_K), plant_P_bar=float(best.plant_P_bar))
                 s["matched_choices"] = a27.matched_choices(m, rows, amendment=self.amendment,
-                                                           matched_groups=matched if transfer else None)
+                                                           matched_groups=matched if transfer else None, disabled=off)
             try:                               # A22: three defined cost metrics, catalyst table, report figures
                 import a22_metrics
-                mt, table = a22_metrics.analyse(m, df, ref, recs, s["a22_ranking"])
+                mt, table = a22_metrics.analyse(m, df, ref, recs, s["a22_ranking"], disabled=off)
                 s["a22_metrics"] = mt
                 pd.DataFrame(table).to_csv(self.ws / "a22_catalysts.csv", index=False)
                 parts = lambda row: {k[5:]: float(v) for k, v in row.items() if k.startswith("part_")}   # noqa: E731

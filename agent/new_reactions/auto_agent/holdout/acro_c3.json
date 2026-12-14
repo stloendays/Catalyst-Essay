@@ -1,0 +1,95 @@
+{
+ "rxn": "acro_c3",
+ "written": "2026-12-14",
+ "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). Propylene oxidation TEA: Yang 2022. Getsoian 2014 (seven Bi-based oxides), Schuh 2015 and other catalyst papers are allowed inputs.",
+ "sources": [
+  {
+   "name": "Yang et al., Chem. Eng. Technol. 2022 (three acrolein routes in one Aspen framework, 40 kt/y), main text and SI",
+   "url": "https://doi.org/10.1002/ceat.202100575"
+  }
+ ],
+ "dois": [
+  "10.1002/ceat.202100575"
+ ],
+ "url_fragments": [
+  "ceat.202100575",
+  "stloendays",
+  "catalyst-essay",
+  "catalyst_economic_leverage"
+ ],
+ "keyword_sets": [
+  [
+   "glycerin to acrolein",
+   "can renewable processes challenge"
+  ],
+  [
+   "jingfeng yang",
+   "long huang",
+   "acrolein"
+  ],
+  [
+   "huangl@bipt.edu.cn"
+  ],
+  [
+   "faa process",
+   "po process",
+   "gta process"
+  ],
+  [
+   "27732.21"
+  ],
+  [
+   "81.46%",
+   "propylene",
+   "acrolein"
+  ],
+  [
+   "catalyst economic leverage"
+  ],
+  [
+   "three optima",
+   "atomic optimum",
+   "industrial optimum"
+  ]
+ ],
+ "targets": {
+  "propylene per t acrolein": {
+   "quantity": "boundary_in:C3H6",
+   "value": 0.844,
+   "tol": 0.1,
+   "definition": "fresh propylene entering the battery limit, t per t acrolein",
+   "source": "Yang 2022 SI Table S2: reactor feed 27,732.21 kg/h at C3H6 0.1629 minus recovered propylene 374.02 kg/h at 0.8019, per 5,000 kg/h acrolein (computed); stoichiometric minimum 0.751; tolerance draft"
+  }
+ },
+ "reported_not_gated": {
+  "manufacturing cost": {
+   "value": 8873,
+   "unit": "CNY/t acrolein",
+   "source": "Yang 2022 abstract; propylene 81.46 % of cost; fixed assets 4,173 x 10^4 CNY"
+  },
+  "reactor": {
+   "value": {
+    "T_in_K": 523.15,
+    "T_out_K": 593.15,
+    "P_bar": 1.0,
+    "per_pass_yield": 0.881,
+    "duty_MJ_per_h": -31354
+   },
+   "unit": "",
+   "source": "Yang 2022 SI Tables S2, S4; main text X 96.7 %, Y 88.0 %, recovery 94.5 %"
+  },
+  "heat and power": {
+   "value": {
+    "heat_GJ_per_t": 12.7,
+    "electricity_kWh_per_t": 116
+   },
+   "unit": "per t acrolein",
+   "source": "Yang 2022 SI heater, reboiler, fan and pump duties (summed)"
+  }
+ },
+ "pass_rule": {
+  "min_within": 1,
+  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+ }
+}

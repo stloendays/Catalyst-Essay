@@ -18,10 +18,16 @@ from physics_gate import R, formula_mw, reaction_dH, species_thermo, equilibrium
 
 # Lower heating values, MJ/kg, 298 K, gas-phase products (Engineering ToolBox / NIST combustion enthalpies; NH3: 18.6 MJ/kg).
 LHV_MJ_PER_KG = {"H2": 120.0, "CH4": 50.0, "CO": 10.1, "NH3": 18.6, "C2H6": 47.5, "C2H4": 47.2, "C3H8": 46.4, "C3H6": 45.8,
-                 "CH3OH": 19.9, "C2H5OH": 26.8}
+                 "CH3OH": 19.9, "C2H5OH": 26.8,
+                 # A36: from the formation enthalpies in physics_gate (CO2, H2O gas products)
+                 "CH2CHCHO": 28.2, "HOCH2CHOHCH2OH": 17.0, "CH2CHCOOH": 18.5, "CH3COOH": 14.0, "CH3COCH2OH": 20.7, "CH3CHO": 25.1, "HCHO": 17.5, "CH3CH2CHO": 29.6, "CH2CHCH2OH": 30.7, "CH3COCH3": 29.1}
 # Enthalpy of vaporisation, kJ/mol, at the normal boiling point unless noted (CRC Handbook of Chemistry and Physics, 6-x tables).
 LATENT_KJ_PER_MOL = {"H2O": 40.65, "NH3": 23.33, "CH3OH": 35.21, "C2H5OH": 38.56, "C3H8": 19.04, "C3H6": 18.42,
-                     "CO2": 15.33}   # CO2: sublimation-free liquid near the triple point, used only for liquefaction duties
+                     "CO2": 15.33,   # CO2: sublimation-free liquid near the triple point, used only for liquefaction duties
+                     # A36: CRC at Tb via chemicals Hvap_data_CRC (ethylene, ethane: same table)
+                     "CH2CHCHO": 28.3, "HOCH2CHOHCH2OH": 61.0, "CH3COOH": 23.7, "CH3CHO": 25.76, "CH3CH2CHO": 28.31, "CH2CHCH2OH": 40.0, "CH3COCH3": 29.1, "C2H4": 13.53, "C2H6": 14.69,
+                     # A36: no CRC value; Riedel equation at Tb from Tb, Tc, Pc (Poling 5e Eq. 7-11.7, chemicals data)
+                     "CH2CHCOOH": 44.77, "HCHO": 23.85, "CH3COCH2OH": 50.77}
 GAMMA_DEFAULT = 1.4
 
 

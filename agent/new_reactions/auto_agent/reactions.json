@@ -1,0 +1,24 @@
+{
+ "note": "A36 reaction registry: the one place a reaction is added. Each key needs task_cards/<key>.json (client specification given to the agent) and holdout/<key>.json (evaluation side: withheld sources and targets; only dois/url_fragments/keyword_sets reach a build). role development = rules may be tuned on it; test = scored only, no rule may be changed by looking at its results. series historical = the improvement series of the old reactions; new = the reactions proposed 2026-12-14 for the advisor.",
+ "instruction": "After the first passing check_model, run optimize_design on the declared design variables before entering feedback. Apply the feasible optimum if it materially improves the current reference, then check the updated model. Refresh the optimization only if subsequent edits change its inputs. Complete this in a modeling or analysis stage before writing the report.",
+ "reactions": {
+  "ch4": {"name_zh": "CO2 甲烷化", "match": "methanation", "role": "development", "series": "development", "atomic": true,
+          "question": "CO2 methanation to synthetic natural gas (CO2 + 4 H2 -> CH4 + 2 H2O)", "evaluation": "development_gate"},
+  "pdh": {"name_zh": "丙烷脱氢", "match": "propane dehydrogenation", "role": "development", "series": "development", "atomic": false,
+          "question": "non-oxidative propane dehydrogenation to propylene (C3H8 -> C3H6 + H2)", "evaluation": "development_gate"},
+  "nh3dec": {"name_zh": "氨分解", "match": "ammonia decomposition", "role": "test", "series": "historical", "atomic": true,
+             "question": "ammonia decomposition to hydrogen (2 NH3 -> N2 + 3 H2)", "evaluation": "tea_targets"},
+  "nh3": {"name_zh": "NH3 合成", "match": "ammonia synthesis", "role": "test", "series": "historical", "atomic": true,
+          "question": "ammonia synthesis from N2 and H2 (N2 + 3 H2 -> 2 NH3)", "evaluation": "hand_model"},
+  "meoh": {"name_zh": "CO2 制甲醇", "match": "methanol", "role": "test", "series": "historical", "atomic": false,
+           "question": "CO2 hydrogenation to methanol (CO2 + 3 H2 -> CH3OH + H2O)", "evaluation": "hand_model"},
+  "odhe": {"name_zh": "乙烷氧化脱氢", "match": "oxidative dehydrogenation of ethane", "role": "test", "series": "new", "atomic": false,
+           "question": "oxidative dehydrogenation of ethane to ethylene (C2H6 + 0.5 O2 -> C2H4 + H2O)", "evaluation": "tea_targets"},
+  "ocm": {"name_zh": "甲烷氧化偶联", "match": "oxidative coupling of methane", "role": "test", "series": "new", "atomic": false,
+          "question": "oxidative coupling of methane to ethylene (2 CH4 + O2 -> C2H4 + 2 H2O)", "evaluation": "tea_targets"},
+  "acro_c3": {"name_zh": "丙烯氧化制丙烯醛", "match": "of propylene to acrolein", "role": "test", "series": "new", "atomic": false,
+              "question": "selective oxidation of propylene to acrolein (C3H6 + O2 -> CH2CHCHO + H2O)", "evaluation": "tea_targets"},
+  "acro_gly": {"name_zh": "甘油脱水制丙烯醛", "match": "dehydration of glycerol", "role": "test", "series": "new", "atomic": false,
+               "question": "gas-phase dehydration of glycerol to acrolein (HOCH2CHOHCH2OH -> CH2CHCHO + 2 H2O)", "evaluation": "tea_targets"}
+ }
+}

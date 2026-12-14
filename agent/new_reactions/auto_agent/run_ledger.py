@@ -23,10 +23,10 @@ OUT = HERE / "evaluation" / "run_ledger"
 LOCAL_OUT = Path("D:/论文-AI4S/work/run_ledger_local")
 SINCE = "2026-11-14T11:00"   # repository ledger starts with the A9 harness (first run ch4_v31_t1); earlier runs stay local
 
-RXN_KEYS = [("propane dehydrogenation", "pdh"), ("methanation", "ch4"), ("ammonia decomposition", "nh3dec"),
-            ("ammonia synthesis", "nh3"), ("methanol", "meoh"), ("ethanol", "etoh")]
-RXN_NAME = {"pdh": "丙烷脱氢", "ch4": "CO2 甲烷化", "nh3dec": "氨分解", "nh3": "NH3 合成（盲测）", "meoh": "CO2 制甲醇（盲测）",
-            "etoh": "乙醇脱水（试跑）"}
+import reactions
+# A36: names and roles from reactions.json; ethanol was a one-off trial
+RXN_KEYS = [(v["match"], k) for k, v in reactions.REACTIONS.items()] + [("ethanol", "etoh")]
+RXN_NAME = dict({k: v["name_zh"] for k, v in reactions.REACTIONS.items()}, etoh="乙醇脱水（试跑）")
 # Runs that are not valid results, with the reason (operator records, 2026-11-10..13).
 INVALID = {
     "nh3dec_b1": "stopped by the operator at turn 137/140, hung in a fixed tool (before A3)",
@@ -67,7 +67,7 @@ def version(run):
 def role(name, key):
     if name.startswith("smoke"):
         return "smoke"
-    return "test" if key in ("nh3dec", "nh3", "meoh") else "development"
+    return "test" if key in reactions.test_keys() else "development"
 
 
 def materials(run):

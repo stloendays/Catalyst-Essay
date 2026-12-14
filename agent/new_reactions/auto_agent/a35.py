@@ -42,8 +42,9 @@ class RecordAudit:
         self.rates = {}
         for s in sorted(reactants):
             entry = prices.get(a34.PRICED_SPECIES.get(s))
-            if entry and entry["unit"] in a34.TO_USD_PER_T:
-                self.rates[s] = entry["value"] * a34.TO_USD_PER_T[entry["unit"]]
+            factor = a34.fresh_feed.per_tonne(s, entry) if entry else None
+            if factor is not None:
+                self.rates[s] = entry["value"] * factor
         self.selectivities = {}
         self.paper_costs = {}
         self.fees = failures.setdefault("feed_price", [])

@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 
 A276 = "A27.6"
-VERSION = "A35.3"
-BLIND = {"nh3dec", "nh3", "meoh"}
-DEVELOPMENT = {"ch4": True, "pdh": False}
+VERSION = "A36"
+import reactions
+BLIND = reactions.test_keys()          # A36: roles from reactions.json (test reactions need the development gate)
+DEVELOPMENT = reactions.development()  # {key: atomic}
 
 
 def at_least(version, amendment):

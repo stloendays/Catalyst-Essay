@@ -48,7 +48,8 @@ def reaction_closure():
     r = reactor()
     calculated = a24.reactor_balance(r, REACTION)
     assert calculated["path_heat_GJ_per_t"][0] < 0 < calculated["path_heat_GJ_per_t"][1]
-    assert math.isclose(calculated["heat_GJ_per_t"], -.743400, abs_tol=1e-6)
+    # A36: -0.743400 before the CH3OH Cp refit on the TRC tables (the A16 fit extrapolated HEOS_FIT above 620 K)
+    assert math.isclose(calculated["heat_GJ_per_t"], -.742976, abs_tol=1e-6)
     assert calculated["primary_conversion"] == .16 and calculated["total_key_conversion"] == .3
     bad = dict(r, heat_duty_GJ_per_t=calculated["path_heat_GJ_per_t"][0])
     expect_error(lambda: a24.reactor_balance(bad, REACTION), "net reactor heat")

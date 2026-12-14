@@ -161,11 +161,10 @@ class TerminalLedger(unittest.TestCase):
     def test_versions(self):
         import a35
         import development_gate
-        import run_a353_campaign as c
-        self.assertEqual(development_gate.VERSION, "A35.3")
-        self.assertEqual(a35.VERSION, "A35.3")
-        self.assertTrue(a35.on(types.SimpleNamespace(amendment="A35.3")) and a35.revision_351("A35.3"))
-        self.assertEqual((c.Campaign.version, c.Campaign.run_tag), ("A35.3", "a353"))
+        import run_a36_campaign as c
+        self.assertEqual(development_gate.VERSION, "A36")
+        self.assertTrue(a35.on(types.SimpleNamespace(amendment="A36")) and a35.revision_351("A36"))
+        self.assertEqual((c.Campaign.version, c.Campaign.run_tag), ("A36", "a36"))
 
 
 if __name__ == "__main__":

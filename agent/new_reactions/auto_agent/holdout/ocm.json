@@ -1,0 +1,114 @@
+{
+ "rxn": "ocm",
+ "written": "2026-12-14",
+ "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). OCM TEA: Cruellas 2019 (and its Spallina 2017 basis). The catalyst data (Nguyen 2020 library, Kim 2021, Nishimura 2023) and kinetics (Stansch 1997, Alexiadis 2016, Kiani 2021) are allowed inputs.",
+ "sources": [
+  {
+   "name": "Cruellas, Bakker, van Sint Annaland, Medrano, Gallucci, Energy Convers. Manage. 198 (2019) 111789 (OCM TEA, 1 Mt/y ethylene, Europe)",
+   "url": "https://doi.org/10.1016/j.enconman.2019.111789"
+  },
+  {
+   "name": "Spallina et al. 2017, OCM techno-economic routes (the capital and process assumptions Cruellas reuses)",
+   "url": ""
+  }
+ ],
+ "dois": [
+  "10.1016/j.enconman.2019.111789"
+ ],
+ "url_fragments": [
+  "j.enconman.2019.111789",
+  "enconman.2019.111789",
+  "stloendays",
+  "catalyst-essay",
+  "catalyst_economic_leverage"
+ ],
+ "keyword_sets": [
+  [
+   "cruellas",
+   "oxidative coupling of methane",
+   "techno-economic"
+  ],
+  [
+   "current state of the art and future perspectives",
+   "oxidative coupling"
+  ],
+  [
+   "iso-c2h4 prices"
+  ],
+  [
+   "15.5%",
+   "51.1%",
+   "30.3%"
+  ],
+  [
+   "679933",
+   "oxidative coupling"
+  ],
+  [
+   "cruellas",
+   "1209",
+   "834"
+  ],
+  [
+   "spallina",
+   "oxidative coupling",
+   "techno-economic"
+  ],
+  [
+   "medrano",
+   "gallucci",
+   "ethylene prices forecasted"
+  ],
+  [
+   "catalyst economic leverage"
+  ],
+  [
+   "three optima",
+   "atomic optimum",
+   "industrial optimum"
+  ]
+ ],
+ "targets": {
+  "methane per t ethylene": {
+   "quantity": "boundary_in:CH4",
+   "value": 2.36,
+   "tol": 0.15,
+   "definition": "CH4 in the natural gas entering the battery limit, t per t ethylene",
+   "source": "Cruellas 2019 Table A1: stream P01 88.0 kg/s at CH4 0.920 / C2H6 0.040 / N2 0.030 / CO2 0.010 mol -> 75.3 kg/s CH4 for 31.9 kg/s ethylene (computed); tolerance draft"
+  }
+ },
+ "reported_not_gated": {
+  "ethylene cost": {
+   "value": 1541,
+   "unit": "EUR/t",
+   "source": "Cruellas 2019 Table 4 base case; Table 5 scenarios at C2 yield 17.9 %: 1223 (S 56.2 %) and 1460 (X 40.8 %); price year not stated (natural gas 5 EUR/GJ LHV, electricity 85 EUR/MWh, CCF 0.1, 25 y)"
+  },
+  "reactor": {
+   "value": {
+    "T_K": 1123.15,
+    "P_bar": 10,
+    "CH4_to_O2": 3,
+    "per_pass_conversion": 0.318,
+    "C2_selectivity": 0.438,
+    "C2_yield": 0.139
+   },
+   "unit": "",
+   "source": "Cruellas 2019 Table 4; packed bed, Stansch La2O3/CaO kinetics"
+  },
+  "oxygen": {
+   "value": 4.5,
+   "unit": "t O2 per t ethylene (95 mol% from an on-site cryogenic ASU)",
+   "source": "Cruellas 2019 Table A1 stream A03 152.0 kg/s (computed O2 mass)"
+  },
+  "capital": {
+   "value": null,
+   "unit": "EUR",
+   "source": "only in Cruellas 2019 Figs. 6 and 8; largest items refrigeration cycle, then methanator"
+  }
+ },
+ "pass_rule": {
+  "min_within": 1,
+  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+ }
+}

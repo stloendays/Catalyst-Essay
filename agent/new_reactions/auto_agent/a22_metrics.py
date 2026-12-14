@@ -28,6 +28,13 @@ from pathlib import Path
 GROUPS = {"selectivity": ("S",), "activity": ("X", "r", "y_key", "y_cofeed", "P_bar", "T_K"),
           "stability": ("t_cycle_h",), "metal": ("components",)}
 OUT_OF_RANGE = 100.0
+STEP_GROUP = {"selectivity +0.01": "selectivity", "activity (rate) x2": "activity",
+              "same rate measured 10 K hotter": "activity", "catalyst life x2": "stability"}
+
+
+def active(disabled=()):
+    """Property groups in use (A36: the task card can switch some off)."""
+    return [g for g in GROUPS if g not in set(disabled)]
 STEPS = {"selectivity +0.01": lambda b: dict(b, S=min(1.0, float(b["S"]) + 0.01)),
          "activity (rate) x2": lambda b: dict(b, r=float(b["r"]) * 2),
          "same rate measured 10 K hotter": lambda b: dict(b, T_K=float(b["T_K"]) + 10.0),
@@ -76,17 +83,18 @@ def _in_range(c, c_ref):
     return c is not None and c_ref and 0 < c <= OUT_OF_RANGE * c_ref
 
 
-def variance_attribution(m, base, recs, max_records=150):
+def variance_attribution(m, base, recs, max_records=150, disabled=()):
     use = recs[:max_records]
     c_ref = _cost(m, base)
     own = [_cost(m, r) for r in use]
-    swaps = {g: [_cost(m, _swap(base, r, [g])) for r in use] for g in GROUPS}
-    keep = [i for i, c in enumerate(own) if _in_range(c, c_ref) and all(_in_range(swaps[g][i], c_ref) for g in GROUPS)]
+    groups = active(disabled)
+    swaps = {g: [_cost(m, _swap(base, r, [g])) for r in use] for g in groups}
+    keep = [i for i, c in enumerate(own) if _in_range(c, c_ref) and all(_in_range(swaps[g][i], c_ref) for g in groups)]
     v_tot = _var([own[i] for i in keep])
-    out = {g: ((_var([swaps[g][i] for i in keep]) / v_tot) if v_tot > 0 else 0.0) for g in GROUPS}
+    out = {g: ((_var([swaps[g][i] for i in keep]) / v_tot) if v_tot > 0 else 0.0) for g in groups}
     pairs = {}
     if v_tot > 0:                              # second order: what a pair explains beyond its two groups
-        for g, h in itertools.combinations(GROUPS, 2):
+        for g, h in itertools.combinations(groups, 2):
             cgh = [_cost(m, _swap(base, use[i], [g, h])) for i in keep]
             if all(_in_range(c, c_ref) for c in cgh):
                 pairs[f"{g} x {h}"] = round(_var(cgh) / v_tot - out[g] - out[h], 4)
@@ -95,18 +103,20 @@ def variance_attribution(m, base, recs, max_records=150):
                 n_records=len(keep), n_out_of_range=len(use) - len(keep), cost_sd_usd_per_t=round(math.sqrt(v_tot), 3))
 
 
-def one_factor(m, base):
+def one_factor(m, base, disabled=()):
     c0 = _cost(m, base)
     out = {}
     for name, step in STEPS.items():
+        if STEP_GROUP[name] in disabled:
+            continue
         x = step(base)
         c = _cost(m, x) if x is not None else None
         out[name] = round(c - c0, 4) if (c is not None and c0 is not None) else None
     return dict(reference_cost=c0, changes_usd_per_t=out)
 
 
-def counterfactual(m, base, rec):
-    names = list(GROUPS)
+def counterfactual(m, base, rec, disabled=()):
+    names = active(disabled)
     cache = {}
 
     def c(sub):
@@ -182,7 +192,7 @@ def spearman(a, b):
     return 1 - 6 * sum((ra[i] - rb[i]) ** 2 for i in range(n)) / (n * (n * n - 1))
 
 
-def analyse(m, df, ref, recs, rk):
+def analyse(m, df, ref, recs, rk, disabled=()):
     """All three metrics and the catalyst table; returns the analysis.json block a22_metrics."""
     import a22
     base = dict(ref["record"])
@@ -195,17 +205,17 @@ def analyse(m, df, ref, recs, rk):
         d["saturated"] = (d.lab_equilibrium_status == "lower_bound" if modern and "lab_equilibrium_status" in d
                           else [a22.saturated(m, r) for r in d.to_dict("records")])
     table = catalyst_table(m, d, ideal, leading)
-    out = dict(definitions=DEFINITIONS)
+    out = dict(definitions=DEFINITIONS, disabled_properties=list(disabled))
     ok = [r for i, r in enumerate(recs) if not a22.saturated(m, r)]
-    out["variance_attribution"] = variance_attribution(m, base, ok)
-    out["one_factor_perturbation"] = one_factor(m, base)
+    out["variance_attribution"] = variance_attribution(m, base, ok, disabled=disabled)
+    out["one_factor_perturbation"] = one_factor(m, base, disabled)
     cf = {}
     if table:
         recmap = {(r["paper"], int(r["idx"])): r for r in ok}
         for label, row in (("cheapest", table[0]), ("median", table[len(table) // 2])):
             rec = recmap.get((row["paper"], row["idx"]))
             if rec is not None:
-                cf[label] = counterfactual(m, base, rec)
+                cf[label] = counterfactual(m, base, rec, disabled)
     out["counterfactual_contribution"] = cf
     if modern:
         import pandas as pd

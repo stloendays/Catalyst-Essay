@@ -1,0 +1,135 @@
+{
+ "rxn": "odhe",
+ "written": "2026-12-14",
+ "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). ODHE TEA: Chen 2024. The B-CHA catalyst paper (Kuo et al., Appl. Catal. A 2024) is an allowed input (the Kuo dissertation is withheld because it quotes the TEA result), as are the M1 data (Donaubauer 2020, Rivera 2025).",
+ "sources": [
+  {
+   "name": "Chen et al., Green Chem. 26 (2024) 2903 (ODHE over B-CHA vs ethane steam cracking, Aspen Plus, 20-y DCF)",
+   "url": "https://doi.org/10.1039/D3GC03858K"
+  },
+  {
+   "name": "Kuo, PhD dissertation, University of Delaware 2024 ('Decarbonization of 4,4'-dimethylbiphenyl and ethylene productions through catalysis'); Section 4.3.7 quotes the Chen 2024 TEA (790 vs 832 USD/t)",
+   "url": ""
+  }
+ ],
+ "dois": [
+  "10.1039/d3gc03858k"
+ ],
+ "url_fragments": [
+  "d3gc03858k",
+  "stloendays",
+  "catalyst-essay",
+  "catalyst_economic_leverage"
+ ],
+ "keyword_sets": [
+  [
+   "b-cha",
+   "ethylene",
+   "techno-economic"
+  ],
+  [
+   "boron-containing zeolite chabazite",
+   "ethylene"
+  ],
+  [
+   "ierapetritou",
+   "lobo",
+   "ethylene"
+  ],
+  [
+   "$790",
+   "$832",
+   "ethylene"
+  ],
+  [
+   "416.76 gj"
+  ],
+  [
+   "91.6 t",
+   "113 t",
+   "ethane"
+  ],
+  [
+   "39.23%",
+   "33.75%"
+  ],
+  [
+   "investment risk of 1.9%"
+  ],
+  [
+   "catalyst economic leverage"
+  ],
+  [
+   "three optima",
+   "atomic optimum",
+   "industrial optimum"
+  ],
+  [
+   "decarbonization of 4,4",
+   "ethylene productions through catalysis"
+  ],
+  [
+   "mi jen kuo",
+   "dissertation"
+  ]
+ ],
+ "targets": {
+  "ethane per t ethylene": {
+   "quantity": "boundary_in:C2H6",
+   "value": 1.234,
+   "tol": 0.1,
+   "definition": "fresh ethane entering the battery limit, t per t ethylene",
+   "source": "Chen 2024 Section 3.2: 113 t/h ethane -> 91.6 t/h ethylene (overall 80.8 mol%); tolerance draft: stoichiometric minimum 1.072, steam cracking 1.108 in the same study"
+  }
+ },
+ "reported_not_gated": {
+  "minimum selling price": {
+   "value": 790,
+   "unit": "USD/t ethylene",
+   "source": "Chen 2024 Section 3.3; steam cracking 832 in the same framework; price year not stated, ethylene reference 2017-2022 average"
+  },
+  "total cost of manufacturing": {
+   "value": 578000000.0,
+   "unit": "USD/y",
+   "source": "Chen 2024 Section 3.3 (steam cracking 496e6)"
+  },
+  "raw material share": {
+   "value": 0.3923,
+   "unit": "fraction of cost",
+   "source": "Chen 2024 Section 3.3 (steam cracking 0.3375)"
+  },
+  "utility duties": {
+   "value": {
+    "LP_steam_MW": 426.3,
+    "HP_steam_MW": 204.3,
+    "refrigeration_MW": 548.9,
+    "electricity_MW": 30.0
+   },
+   "unit": "MW at 91.6 t/h ethylene",
+   "source": "Chen 2024 Table 2 (summed by category); heat duties, not purchased primary energy; >246 t/h HP steam generated"
+  },
+  "reactor": {
+   "value": {
+    "T_K": 853.15,
+    "P_bar": 1.0,
+    "feed_vol_frac": {
+     "C2H6": 0.2,
+     "O2": 0.12,
+     "H2O": 0.68
+    }
+   },
+   "unit": "",
+   "source": "Chen 2024 Section 3.2, Table 1"
+  },
+  "total capital investment": {
+   "value": null,
+   "unit": "USD",
+   "source": "only in Chen 2024 ESI Table S2 (not in hand; pubs.rsc.org needs a manual download)"
+  }
+ },
+ "pass_rule": {
+  "min_within": 1,
+  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+ }
+}

@@ -67,6 +67,42 @@ for element, value, source in (
     if element in metals:
         raise ValueError(f"duplicate price for {element}")
     P[f"metal_{element}"] = dict(value=value, unit="USD/kg", low=0.5 * value, high=2.0 * value, source=source)
+# A36: feeds and products of the four new reactions (ODHE, OCM, propylene oxidation, glycerol dehydration). Public 2024
+# data points only; none of the held-out TEA sources. Annual averages of olefin contracts are subscription data, so the
+# value is a documented 2024 level and low/high span the 2024 range (wider where markets outside the US differ).
+LB_PER_T = 2204.62
+P.update({
+    "ethane": dict(value=round(19.03 / 2.968 / 100 * LB_PER_T, 1), unit="USD/t", low=100.0, high=300.0,
+                   source="Mont Belvieu spot ethane averaged 19.03 cents/gal in 2024 (Argus, 'US physical trade in ethane, propane "
+                          "rose in 2024', https://www.argusmedia.com/en/news-and-insights/latest-market-news/2645554); "
+                          "EIA: under 20 cents/gal, about 3 USD/MMBtu (Today in Energy 64785, "
+                          "https://www.eia.gov/todayinenergy/detail.php?id=64785). 2.968 lb/gal liquid ethane (GPSA, sg 0.356)",
+                   note="high end covers 2022 Mont Belvieu levels"),
+    "ethylene": dict(value=round(26.59 / 100 * LB_PER_T, 1), unit="USD/t", low=430.0, high=1100.0,
+                     source="US spot EPC ethylene, July 2024 average 26.59 cents/lb (value) and August 2024 average 30 cents/lb "
+                            "(Argus, https://www.argusmedia.com/en/news-and-insights/latest-market-news/2604901); 431 USD/t US "
+                            "Gulf Coast pipeline spot, 17 April 2024 (Argus Ethylene and Derivatives 24-16, "
+                            "https://view.argusmedia.com/rs/584-BUW-606/images/CHE-Argus-Ethylene.pdf)",
+                     note="high end covers European and Asian contract levels"),
+    "propylene": dict(value=round(45.0 / 100 * LB_PER_T, 1), unit="USD/t", low=round(35.0 / 100 * LB_PER_T, 1),
+                      high=round(58.0 / 100 * LB_PER_T, 1),
+                      source="US polymer-grade propylene 2024: spot fell from a 58 cents/lb peak (12 August) to 35 cents/lb "
+                             "(9 December) (Argus Viewpoint, https://www.argusmedia.com/en/news-and-insights/latest-market-news/"
+                             "2642126); November 2024 contract 41.5 cents/lb; value 45 cents/lb"),
+    "oxygen": dict(value=100.0, unit="USD/t", low=40.0, high=350.0,
+                   source="about 100 USD/t gives a new cryogenic air separation unit a 20 % IRR including nitrogen and argon "
+                          "sales (Thunder Said Energy, 'Cryogenic air separation: the economics', https://thundersaidenergy.com/"
+                          "downloads/cryogenic-air-separation-the-economics/); merchant liquid oxygen about 352 USD/t, Q4 2025 "
+                          "(ChemAnalyst, https://www.chemanalyst.com/Pricing-data/oxygen-1575)",
+                   note="purchased O2 over the fence; a plant that builds its own air separation unit models its power and "
+                        "capital instead and must not also buy oxygen"),
+    "glycerol_crude": dict(value=round(11.0 / 100 * LB_PER_T / 0.8, 1), unit="USD/t", low=round(8.0 / 100 * LB_PER_T / 0.8, 1),
+                           high=round(24.0 / 100 * LB_PER_T / 0.8, 1),
+                           source="US crude glycerin 80 % FOB plant: 11 cents/lb in January 2024, 8 to 11-12 cents/lb in "
+                                  "September 2024 (The Jacobsen, https://thejacobsen.com/2024/09/17/us-glycerin-prices-rangebound-"
+                                  "amid-market-uncertainty); 21-24 cents/lb Midwest, October 2025 (Argus Glycerine sample)",
+                           note="per t of contained glycerol (crude price / 0.80); refining to 99.7 % is the plant's own cost"),
+})
 P.update({
     "capital_recovery_factor": dict(value=0.0944, unit="1/y", low=0.08, high=0.13,
                                     source="7 %/y over 20 y (Enterprise Products PDH, EPA GHG permit application 2012); range 5-12 %/y"),

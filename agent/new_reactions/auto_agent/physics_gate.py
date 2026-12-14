@@ -46,6 +46,20 @@ THERMO = {
     "N2": (0., 191.609, 29.124), "O2": (0., 205.152, 29.376),
     "C2H5OH": (-234.0, 282.70, 65.21), "CH3OH": (-201.0, 239.9, 44.06),
     "Ar": (0., 154.845, 20.786),
+    # A36: species of the four new reactions (ODHE, OCM, propylene oxidation, glycerol dehydration). Hf and S: default
+    # method of the `chemicals` package 1.5.2 (priority ATcT > CRC > API TDB > WebBook > TRC > Yaws > Joback), named per
+    # row. Hydroxyacetone has no measured gas data: Joback Hf and Gf (S from them). Keys are structural formulas so
+    # isomers stay apart. Regenerate with tests_v3/thermo_fit_a36.py.
+    "CH2CHCHO": (-81.0, 280.54, 71.18),   # acrolein, CAS 107-02-8: Hf API_TDB_G, S YAWS
+    "HOCH2CHOHCH2OH": (-577.9, 397.19, 113.26),   # glycerol, CAS 56-81-5: Hf CRC, S YAWS
+    "CH2CHCOOH": (-330.58, 307.65, 81.72),   # acrylic acid, CAS 79-10-7: Hf WEBBOOK, S YAWS
+    "CH3COOH": (-432.2, 283.5, 63.43),   # acetic acid, CAS 64-19-7: Hf CRC, S CRC
+    "CH3COCH2OH": (-370.06, 350.45, 87.95),   # hydroxyacetone, CAS 116-09-6: Hf JOBACK, S JOBACK
+    "CH3CHO": (-165.37, 263.8, 55.39),   # acetaldehyde, CAS 75-07-0: Hf ATCT_G, S CRC
+    "HCHO": (-109.16, 218.8, 35.43),   # formaldehyde, CAS 50-00-0: Hf ATCT_G, S CRC
+    "CH3CH2CHO": (-185.6, 304.5, 80.8),   # propanal, CAS 123-38-6: Hf CRC, S CRC
+    "CH3COCH3": (-216.07, 295.3, 74.5),   # acetone, CAS 67-64-1: Hf ATCT_G, S CRC
+    "CH2CHCH2OH": (-124.5, 308.25, 75.95),   # allyl alcohol, CAS 107-18-6: Hf CRC, S YAWS
 }
 # NIST gas-phase Shomate fits (Chase 1998), fetched 2026-11-12.
 # Each row: Tmin K, Tmax K, (A, B, C, D, E, F, G, H); t = T/1000.
@@ -107,13 +121,32 @@ SHOMATE = {
     # TRC/Poling data), 298-1000 K, max fit error 0.19 % (CH3OH) and 0.31 % (C2H5OH). F, G, H are unused: species_thermo
     # integrates A-E from 298.15 K and anchors H and S at the tabulated values in THERMO.
     # https://webbook.nist.gov/cgi/cbook.cgi?ID=C67561&Units=SI&Mask=1 ; https://webbook.nist.gov/cgi/cbook.cgi?ID=C64175&Units=SI&Mask=1
-    # C2H6, C3H8, C3H6: same gap (constant Cp298 fallback, 298 -> 700 K enthalpy 32-33 % low); same fitting method,
-    # max fit error 0.16 / 0.29 / 0.48 %. Matters for PDH (propane, propylene at ~900 K).
-    "C2H6": [(298.15, 1000, (-30.045452, 311.708479, -256.660614, 102.490342, 0.856261, 0.0, 0.0, 0.0))],
-    "C3H8": [(298.15, 1000, (-36.997970, 439.778008, -370.556764, 151.741268, 0.703837, 0.0, 0.0, 0.0))],
-    "C3H6": [(298.15, 1000, (7.609289, 232.428991, -144.668785, 62.655614, -0.143604, 0.0, 0.0, 0.0))],
-    "CH3OH": [(298.15, 1000, (-8.593114, 187.366224, -141.61178, 57.106053, 0.688259, 0.0, 0.0, 0.0))],
-    "C2H5OH": [(298.15, 1000, (-25.368881, 364.200377, -319.237635, 130.862016, 0.595134, 0.0, 0.0, 0.0))],
+    # C2H6, C3H8, C3H6: same gap (constant Cp298 fallback, 298 -> 700 K enthalpy 32-33 % low). Matters for PDH
+    # (propane, propylene at ~900 K). Refitted in A36, see below.
+    "C2H6": [(298.15, 1000, (-15.017398, 240.986342, -136.138863, 32.130834, 0.616536, 0.0, 0.0, 0.0)),
+             (1000, 1500, (29.176586, 145.074613, -56.679501, 8.365753, -3.36811, 0.0, 0.0, 0.0))],
+    "C3H8": [(298.15, 1000, (-31.722727, 395.745499, -264.302203, 74.054125, 0.786896, 0.0, 0.0, 0.0)),
+             (1000, 1500, (57.19114, 181.59846, -68.097924, 9.568111, -5.758113, 0.0, 0.0, 0.0))],
+    "C3H6": [(298.15, 1000, (-14.065045, 294.954588, -185.967208, 49.039428, 0.506186, 0.0, 0.0, 0.0)),
+             (1000, 1500, (47.359806, 153.54826, -61.166788, 9.224613, -4.532355, 0.0, 0.0, 0.0))],
+    "CH3OH": [(298.15, 1000, (-7.67561, 173.074818, -101.134375, 24.51499, 0.758314, 0.0, 0.0, 0.0)),
+             (1000, 1500, (28.986554, 93.568284, -35.692087, 5.175308, -2.501128, 0.0, 0.0, 0.0))],
+    "C2H5OH": [(298.15, 1000, (-22.270745, 328.263788, -229.652185, 65.573991, 0.744171, 0.0, 0.0, 0.0)),
+             (1000, 1500, (74.609614, 105.456832, -34.651909, 4.216046, -7.008268, 0.0, 0.0, 0.0))],
+    # A36: the five fits above were refitted on the TRC ideal-gas tables (thermo TRCIG, valid 50-1500 K), 298.15-1000 K
+    # plus 1000-1500 K (OCM runs at ~1123 K). The A16 fits used the thermo default HEOS_FIT, valid only to 575-675 K;
+    # extrapolated to 1000 K it overstated Cp by 3-6 % at 900 K (C3H6 9 % at 1000 K). Max fit error 0.08 %.
+    # New species, same method (TRCIG; Joback where TRC has no row: glycerol, hydroxyacetone).
+    "CH2CHCHO": [(298.15, 1000, (1.887304, 291.896261, -218.987367, 65.571086, -0.000911, 0.0, 0.0, 0.0)), (1000, 1500, (70.139721, 117.34698, -50.039847, 7.278287, -4.438823, 0.0, 0.0, 0.0))],   # acrolein, Cp TRCIG, max fit error 0.15 %
+    "HOCH2CHOHCH2OH": [(298.15, 1000, (14.352, 396.7, -233.8, 53.4, 0.0, 0.0, 0.0, 0.0)), (1000, 1500, (14.352, 396.7, -233.8, 53.4, 0.0, 0.0, 0.0, 0.0))],   # glycerol, Cp JOBACK, max fit error 0.00 %
+    "CH2CHCOOH": [(298.15, 1000, (-0.38755, 356.439876, -290.102996, 92.239893, -0.073251, 0.0, 0.0, 0.0)), (1000, 1500, (114.868088, 74.156965, -26.845079, 4.170931, -8.33781, 0.0, 0.0, 0.0))],   # acrylic acid, Cp TRCIG, max fit error 0.16 %
+    "CH3COOH": [(298.15, 1000, (-12.696091, 292.954104, -190.030348, 48.587992, 0.390214, 0.0, 0.0, 0.0)), (1000, 1500, (51.302897, 150.504891, -68.199689, 10.789903, -5.220946, 0.0, 0.0, 0.0))],   # acetic acid, Cp TRCIG, max fit error 0.04 %
+    "CH3COCH2OH": [(298.15, 1000, (12.811, 294.82, -151.1, 25.26, -0.0, 0.0, 0.0, 0.0)), (1000, 1473.36, (12.811, 294.82, -151.1, 25.26, -0.0, 0.0, 0.0, 0.0))],   # hydroxyacetone, Cp JOBACK, max fit error 0.00 %
+    "CH3CHO": [(298.15, 1000, (-6.341133, 219.569467, -134.217272, 32.76866, 0.6519, 0.0, 0.0, 0.0)), (1000, 1500, (57.17796, 89.047701, -32.974095, 4.709256, -5.522629, 0.0, 0.0, 0.0))],   # acetaldehyde, Cp TRCIG, max fit error 0.08 %
+    "HCHO": [(298.15, 1000, (10.712299, 73.519556, -20.418877, -2.270513, 0.41577, 0.0, 0.0, 0.0)), (1000, 1500, (19.892342, 69.502616, -31.110849, 5.231643, -1.527998, 0.0, 0.0, 0.0))],   # formaldehyde, Cp TRCIG, max fit error 0.13 %
+    "CH3CH2CHO": [(298.15, 1000, (-20.9187, 337.437305, -184.011565, 42.327698, 1.452963, 0.0, 0.0, 0.0)), (1000, 1500, (39.691114, 207.544893, -78.362222, 11.479445, -4.064346, 0.0, 0.0, 0.0))],   # propanal, Cp TRCIG, max fit error 0.09 %
+    "CH3COCH3": [(298.15, 1000, (-17.83625, 340.580495, -220.666771, 59.216292, 0.785506, 0.0, 0.0, 0.0)), (1000, 1500, (54.3531, 171.60394, -69.355474, 10.357623, -4.923747, 0.0, 0.0, 0.0))],   # acetone, Cp TRCIG
+    "CH2CHCH2OH": [(298.15, 1000, (-10.62774, 349.212522, -247.759027, 72.502856, 0.228032, 0.0, 0.0, 0.0))],   # allyl alcohol, Cp TRCIG, max fit error 0.09 %
     # https://webbook.nist.gov/cgi/cbook.cgi?ID=C7440371&Units=SI&Mask=1
     "Ar": [
         (298, 6000, (20.786, 2.825911e-07, -1.464191e-07, 1.092131e-08, -3.661371e-08, -6.19735, 179.999, 0.0)),
