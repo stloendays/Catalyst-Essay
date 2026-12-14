@@ -17,7 +17,7 @@ from zipfile import ZipFile
 REVIEW = Path(__file__).resolve().parents[1]
 REPO = REVIEW.parents[2]
 SUBTREE = Path("agent/new_reactions/auto_agent")
-RUNS = Path("D:/agent_runs")
+RUNS = Path(os.environ.get("AGENT_RUNS", "D:/agent_runs"))
 POLICY = RUNS / "_route_policy_blind3.json"
 VERSION = "A27.6"
 MODEL = "gpt-5.6-sol"
@@ -38,8 +38,18 @@ def ping(client):
         pass
 llm_route.Router('gpt-5.6-sol').call(ping)
 """
-EXTERNAL = re.compile(r"(?:no route serves|APIConnectionError:|APITimeoutError:|"
-                      r"(?:InternalServerError|BadGatewayError):.*(?:502|503|504))", re.I)
+EXTERNAL = re.compile(r"(?:no route serves|APIConnectionError:|APITimeoutError:|UpstreamOutage:|"
+                      r"interrupted: upstream outage|(?:InternalServerError|BadGatewayError):.*(?:502|503|504))", re.I)
+OPEN = (None, "running", "starting")
+
+
+def classify(returncode, terminal, log_tail):
+    """Slot status after a build exits. A35.3: the runner writes 'interrupted: ...' itself after waiting out an
+    outage (exit 75) and 'error: <type>' for a crash; older builds that died without a terminal ledger are still
+    recognised from the end of their log."""
+    if returncode and (str(terminal).startswith("interrupted:") or (terminal in OPEN and EXTERNAL.search(log_tail))):
+        return "external interruption"
+    return terminal if terminal not in OPEN else "process ended without terminal ledger"
 
 
 def read(path):
@@ -137,6 +147,7 @@ class Campaign:
             raise ValueError("The campaign requires the established personal/GPT-PRO policy with zero advisor spend")
         probe_env = dict(env, PYTHONPATH=str(self.source / "agent/extraction"))
         probe_env.pop("LLM_WAIT_ON_LIMIT")
+        probe_env["LLM_OUTAGE_MAX_S"] = "0"      # the probe reports an outage at once; this loop does the waiting
         while True:
             mem = MemoryStatus()
             mem.length = ctypes.sizeof(mem)
@@ -188,10 +199,9 @@ class Campaign:
             error = logfile.read_text(encoding="utf-8", errors="replace")[-9000:]
             # A realistic route failure can terminate a build before it writes a ledger or at an API call.
             # A normal finish, scientific refusal, timeout and invalidity all consume their formal slots.
-            interrupted = bool(returncode and terminal in (None, "running", "starting") and EXTERNAL.search(error))
-            attempt = dict(run=name, workspace=str(ws), reaction=rx, phase=phase, returncode=returncode,
-                           status="external interruption" if interrupted else terminal if terminal not in (None, "running", "starting")
-                           else "process ended without terminal ledger",
+            status = classify(returncode, terminal, error)
+            interrupted = status == "external interruption"
+            attempt = dict(run=name, workspace=str(ws), reaction=rx, phase=phase, returncode=returncode, status=status,
                            turns=ledger.get("tokens", {}).get("agent_calls"), wall_minutes=ledger.get("wall_minutes"),
                            wait_minutes=ledger.get("wait_minutes"), usd=ledger.get("usd_list_price"),
                            model_check=read(ws / "model_check.json").get("passed"), stop=ledger.get("stop_reason"))

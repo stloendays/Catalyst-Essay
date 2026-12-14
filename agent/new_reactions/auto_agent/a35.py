@@ -4,7 +4,7 @@ import math
 import a34
 import development_gate
 
-VERSION = "A35.2"
+VERSION = "A35.3"
 
 
 def revision_351(version):

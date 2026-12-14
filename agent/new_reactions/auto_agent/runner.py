@@ -36,8 +36,8 @@ sys.path.insert(0, str(HERE.parents[1] / "extraction"))
 import llm_route  # noqa: E402
 
 PY = r"C:\Users\ASUS\.local\bin\cfpy"
-DOCLING_PY = r"D:\Tools\docling-env\Scripts\python.exe"
-NUS_FETCH = r"D:\Tools\nus-fetch\nus-fetch.cmd"
+DOCLING_PY = os.environ.get("DOCLING_PY", r"D:\Tools\docling-env\Scripts\python.exe")
+NUS_FETCH = os.environ.get("NUS_FETCH", r"D:\Tools\nus-fetch\nus-fetch.cmd")
 OCR_SCRIPT = HERE.parent / "ocr_docling.py"
 OCR_LOCK = HERE / "ocr.lock"
 OCR_SCALE = "4.0"
@@ -220,7 +220,7 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
         # A9: a stable cache key per run lets the gateway reuse the cached prefix (probe 2026-11-14 on the personal
         # credential: 0 cached tokens without a key, 12288 of 12525 with one)
         kw["prompt_cache_key"] = f"{self.ws.name}-{'agent' if tools else 'plain'}"
-        attempt = 0
+        attempt, outage = 0, llm_route.Outage()
         while attempt < 4:
             try:
                 out, text, final = [], [], None
@@ -241,6 +241,11 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                 self.log({"error": f"{type(e).__name__}: {str(e)[:300]}", "attempt": attempt, "route": self.router.client._route})
                 if "prompt_cache_key" in str(e) and kw.pop("prompt_cache_key", None):
                     continue
+                if llm_route.is_transient(e):     # A35.3: wait out an outage on the same route (waiting time)
+                    if outage.wait(e):
+                        self.router.try_first()
+                        continue
+                    raise outage.give_up(e) from e
                 if llm_route.is_exhausted(e) and self.router.order:
                     self.router._next(e)
                     continue
@@ -1138,6 +1143,37 @@ def compact_history(items, keep_last=KEEP_FULL_TURNS, batch=MASK_BATCH, compacte
         compacted.add(id(it))   # tracked outside the item: unknown keys would be rejected by the API
 
 
+OUTAGE_EXIT = 75                 # EX_TEMPFAIL: the build was stopped from outside, not by its own result
+OPEN_STATUSES = (None, "running", "starting")
+
+
+def close_after_exception(run, exc):
+    """A35.3: every build that started ends with a terminal ledger (A35.2 lost 8 of 9 slots as 'process ended without
+    terminal ledger'). An upstream outage longer than llm_route.OUTAGE_MAX_S, or no route at all, becomes
+    'interrupted: upstream outage' with exit code 75, which the campaign driver keeps as an external interruption;
+    a manual stop becomes 'interrupted: stopped'; any other crash 'error: <type>'. Returns the exit code to use when the
+    caller should exit instead of re-raising."""
+    if isinstance(exc, SystemExit) and exc.code in (0, None):
+        return None
+    outage = isinstance(exc, llm_route.UpstreamOutage) or (isinstance(exc, SystemExit) and "no route serves" in str(exc.code))
+    status = ("interrupted: upstream outage" if outage else "interrupted: stopped" if isinstance(exc, KeyboardInterrupt)
+              else f"error: {type(exc).__name__}")
+    if outage or run is None:
+        import traceback
+        traceback.print_exception(exc)
+        print(f"{status} ({exc})", flush=True)
+    if run is not None:
+        try:
+            p = run.ws / "ledger.json"
+            if (json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}).get("status") in OPEN_STATUSES:
+                run.stop_reason = status.partition(": ")[2] if outage else f"harness {status}"
+                run.log({"terminated": status, "detail": f"{type(exc).__name__}: {str(exc)[:500]}"})
+                run.write_ledger(status)
+        except Exception as e:  # noqa: BLE001 - the original exception is what matters
+            print(f"terminal ledger not written: {type(e).__name__}: {e}", flush=True)
+    return OUTAGE_EXIT if outage else None
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("name")
@@ -1159,4 +1195,15 @@ if __name__ == "__main__":
     a = ap.parse_args()
     if a.atomic and not a.build:
         ap.error("--atomic requires --build")
-    Run(a.name, a.reaction, a.model, a.max_turns, a.db, a.budget_frac, a.full, a.n_target, a.n_max, a.extract_model, a.lean, a.build, a.atomic, a.max_usd, a.reuse_extraction).run()
+    try:
+        run = Run(a.name, a.reaction, a.model, a.max_turns, a.db, a.budget_frac, a.full, a.n_target, a.n_max,
+                  a.extract_model, a.lean, a.build, a.atomic, a.max_usd, a.reuse_extraction)
+    except BaseException as exc:            # nothing ran yet; the campaign driver reads the printed cause
+        sys.exit(close_after_exception(None, exc) or 1)
+    try:
+        run.run()
+    except BaseException as exc:
+        code = close_after_exception(run, exc)
+        if code == OUTAGE_EXIT:
+            sys.exit(code)
+        raise

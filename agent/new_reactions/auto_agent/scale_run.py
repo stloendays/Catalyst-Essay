@@ -23,7 +23,7 @@ import chain  # noqa: E402
 import llm_route  # noqa: E402
 import plant_framework as fw  # noqa: E402
 
-DOCLING_PY = r"D:\Tools\docling-env\Scripts\python.exe"
+DOCLING_PY = os.environ.get("DOCLING_PY", r"D:\Tools\docling-env\Scripts\python.exe")
 OCR_LOCK = HERE / "ocr.lock"
 SCOPE = {"pdh": "Non-oxidative propane dehydrogenation only (no O2/CO2/N2O co-feed, no chemical looping, no butane/ethane-only runs).",
          "ch4": "Thermocatalytic CO2 methanation only (no photo/electro/plasma, no CO-only methanation, no dry reforming).",

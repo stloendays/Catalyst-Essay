@@ -11,13 +11,14 @@ auto_agent/runs/* (database / lean / full modes).
 Role follows the train/test split (docs/TRAIN_TEST_SPLIT.md): PDH, CO2 methanation and the early trials are development
 runs (their results shaped the rules); NH3 decomposition and the NH3 / methanol blind builds are test runs.
 """
+import os
 import csv
 import json
 from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOTS = [Path("D:/agent_runs"), HERE / "runs"]
+ROOTS = [Path(os.environ.get("AGENT_RUNS", "D:/agent_runs")), HERE / "runs"]
 OUT = HERE / "evaluation" / "run_ledger"
 LOCAL_OUT = Path("D:/论文-AI4S/work/run_ledger_local")
 SINCE = "2026-11-14T11:00"   # repository ledger starts with the A9 harness (first run ch4_v31_t1); earlier runs stay local

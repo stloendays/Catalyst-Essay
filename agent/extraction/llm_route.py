@@ -14,8 +14,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-API_YES_URL = "http://127.0.0.1:8788/v1"
-API_YES_CONFIG = Path.home() / "AppData" / "Roaming" / "api-yes" / "api-yes.json"
+API_YES_URL = os.environ.get("API_YES_URL", "http://127.0.0.1:8788/v1")
+API_YES_CONFIG = Path(os.environ.get("API_YES_CONFIG", Path.home() / "AppData" / "Roaming" / "api-yes" / "api-yes.json"))
 HARNESS_AGENT = os.path.join(os.environ.get("NH3_HARNESS", r"D:\论文-AI4S\Catalyst_Economic_Leverage_Automation_Harness_v0.1"), "agent")
 PERSONAL_CREDENTIAL = "69d4b1ee-f6fe-4fe3-ac95-75e3f539fbfa"  # API-YES credential "GPT-个人" (user, 2026-11-13: use gpt-5.6 from it)
 XIEXIU_CREDENTIAL = "4626141b-2c5d-4933-8fef-f38fec7160af"   # API-YES credential "邪修gpt" (user, 2026-11-11)
@@ -122,15 +122,78 @@ def make_client(route: str, model: str):
     return client
 
 
-def is_exhausted(err: Exception) -> bool:
-    """True when the route is used up or unreachable (switch route), False for errors of the request itself."""
+# A35.3 (A35.2 campaign, 2026-12-14): API-YES could not reach chatgpt.com for about two hours (502 "连接上游失败",
+# connect timeout, TLS reset). Builds retried four times in about a minute and died without a terminal ledger, 8 of 9
+# slots were lost, and the connection errors were read as quota exhaustion, which moved builds to GPT-PRO for good
+# (return_after_s 0). An outage is now waited out on the same route, as waiting time, up to LLM_OUTAGE_MAX_S.
+OUTAGE_MAX_S = float(os.environ.get("LLM_OUTAGE_MAX_S", 4 * 3600))
+OUTAGE_STEPS_S = (30, 60, 120, 300, 600)        # back-off between retries; the last step repeats
+TRANSIENT_WORDS = ("连接上游失败", "fetch failed", "econnreset", "connect timeout", "socket disconnected",
+                   "connection reset", "bad gateway", "gateway timeout", "temporarily unavailable", "overloaded",
+                   "stream ended without a final response", "peer closed connection", "server disconnected")
+TRANSIENT_TYPES = ("RemoteProtocolError", "ReadError", "ReadTimeout", "ConnectError", "ConnectTimeout", "WriteError")
+CREDENTIAL_WORDS = ("401", "403", "unauthorized", "forbidden", "token expired", "invalid_api_key", "expired_secret")
+
+
+class UpstreamOutage(RuntimeError):
+    """The upstream stayed unreachable for OUTAGE_MAX_S. The build stops with an 'interrupted' ledger, not a failure."""
+
+
+def _limit_text(text: str) -> bool:
+    return any(w in text for w in EXHAUSTED_WORDS + ("usage_limit", "usage limit", "resets_at", "rate limit"))
+
+
+def is_transient(err: Exception) -> bool:
+    """True for a temporary upstream or network failure (wait and retry the same route); False for quota, credential
+    and request errors."""
     import openai
-    if isinstance(err, (openai.APIConnectionError, openai.RateLimitError, openai.PermissionDeniedError,
-                        openai.AuthenticationError)):
+    text = str(err).lower()
+    if _limit_text(text) or isinstance(err, (openai.RateLimitError, openai.PermissionDeniedError,
+                                             openai.AuthenticationError)):
+        return False
+    status = getattr(err, "status_code", None)
+    if status and status >= 500 and any(w in text for w in CREDENTIAL_WORDS):
+        return False                                # the upstream refused this credential: switch route
+    if isinstance(err, (openai.APIConnectionError, openai.InternalServerError)):
+        return True
+    return (status in (500, 502, 503, 504, 520, 522, 524) or type(err).__name__ in TRANSIENT_TYPES
+            or any(w in text for w in TRANSIENT_WORDS))
+
+
+class Outage:
+    """Back-off for one call during an upstream outage; the waits count as waiting time, not working time."""
+
+    def __init__(self, max_s: float | None = None):
+        self.max_s = OUTAGE_MAX_S if max_s is None else max_s
+        self.n, self.waited = 0, 0.0
+
+    def wait(self, err) -> bool:
+        if self.waited >= self.max_s:
+            return False
+        step = min(OUTAGE_STEPS_S[min(self.n, len(OUTAGE_STEPS_S) - 1)], self.max_s - self.waited)
+        print(f"  upstream unavailable ({type(err).__name__}: {str(err)[:120]}); retrying in {step:.0f} s "
+              f"(outage so far {self.waited / 60:.1f} of {self.max_s / 60:.0f} min)", flush=True)
+        wait_s(step)
+        self.n += 1
+        self.waited += step
+        return True
+
+    def give_up(self, err) -> UpstreamOutage:
+        return UpstreamOutage(f"upstream unavailable for {self.waited / 60:.0f} min "
+                              f"({type(err).__name__}: {str(err)[:200]})")
+
+
+def is_exhausted(err: Exception) -> bool:
+    """True when the route is used up or its credential is refused (switch route), False for errors of the request
+    itself. Temporary outages are handled by is_transient before this is asked."""
+    import openai
+    if isinstance(err, (openai.RateLimitError, openai.PermissionDeniedError, openai.AuthenticationError)):
         return True
     status = getattr(err, "status_code", None)
     text = str(err).lower()
-    return status in (402, 429, 503) or any(w in text for w in EXHAUSTED_WORDS)
+    if status and status >= 500 and any(w in text for w in CREDENTIAL_WORDS):
+        return True
+    return status in (402, 429) or any(w in text for w in EXHAUSTED_WORDS)
 
 
 def wait_for_reset(err) -> bool:
@@ -234,6 +297,14 @@ class Router:
             wait_s(wait)
         return self._back_to_first()
 
+    def try_first(self) -> bool:
+        """A35.3: during an outage on the fallback route, go back to the first route once its usage limit has reset
+        (A35.2 builds sat on GPT-PRO through its 502s while waiting for GPT-个人 to reset)."""
+        if self.client is None or self.client._route == self.first:
+            return False
+        t = _spend().get("first_resets_at")
+        return bool(t and time.time() >= t + RESET_MARGIN_S and self._back_to_first())
+
     def before_call(self) -> None:
         """Return to the first route once return_after_s has passed; wait for that point when the advisor cap is used up."""
         if not self.client or self.client._route == self.first or not RETURN_AFTER_S:
@@ -275,7 +346,9 @@ class Router:
         raise SystemExit(f"no route serves {self.model}: API-YES and the advisor key are both unavailable")
 
     def call(self, fn):
-        """fn(client) -> result; retried on the next route when the current route is exhausted."""
+        """fn(client) -> result; waited out on the same route during an upstream outage, retried on the next route
+        when the current route is exhausted."""
+        outage = Outage()
         while True:
             try:
                 self.before_call()
@@ -283,6 +356,11 @@ class Router:
                 self.account(getattr(result, "usage", None))
                 return result
             except Exception as e:  # noqa: BLE001 - classified below
+                if is_transient(e):
+                    if outage.wait(e):
+                        self.try_first()
+                        continue
+                    raise outage.give_up(e) from e
                 if not is_exhausted(e):
                     raise
                 if not self.order and (self.wait_for_first(e) or wait_for_reset(e)):

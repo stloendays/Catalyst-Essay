@@ -8,6 +8,7 @@ and in the three reactions of the published analysis). Writes the seed list used
   The third reaction (CO oxidation over Au/TiO2) uses no generic economic input. Values the harness price table or the
   unit-operation library already set (prices, compressor staging, refrigeration, fired-heater efficiency) are left out.
 """
+import os
 import json
 import re
 import sys
@@ -19,7 +20,7 @@ import engineering_db_verify as ver  # noqa: E402
 
 CE_URL = ("https://www.chemengonline.com/wp-content/plugins/ce-base/views/pci-cost-download.php?"
           "From_Year=2000&To_Year=2024&type=year")
-ESSAY = Path(r"D:\论文-AI4S\Catalyst-Essay")
+ESSAY = Path(os.environ.get("CATALYST_ESSAY", r"D:\论文-AI4S\Catalyst-Essay"))
 TURTON = ("Turton, Bailie, Whiting, Shaeiwitz, Bhattacharyya, Analysis, Synthesis and Design of Chemical Processes, "
           "5th ed., Appendix A")
 CAMPOS = "Lacerda de Oliveira Campos et al., Processes 10, 1535 (2022), doi:10.3390/pr10081535"

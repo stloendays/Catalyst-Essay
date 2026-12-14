@@ -10,13 +10,14 @@ names and numbers from the traces are not copied into the output.
 """
 from __future__ import annotations
 
+import os
 import json
 import re
 from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RUNS = Path(r"D:\agent_runs")
+RUNS = Path(os.environ.get("AGENT_RUNS", r"D:\agent_runs"))
 DEV_PREFIXES = ("ch4_", "pdh_")
 BLIND_MARKERS = ("nh3", "meoh")
 

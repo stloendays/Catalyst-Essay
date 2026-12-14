@@ -39,6 +39,7 @@ Model contract (model.py written by the agent):
 """
 from __future__ import annotations
 
+import os
 import csv
 import hashlib
 import importlib.util
@@ -150,7 +151,7 @@ def modeling_brief(h):
 
 
 CRITIC_MODEL = "gpt-5.6-luna"   # user 2026-11-13: the critic is a different model from the builder
-AGENT_ROOT = Path(r"D:\agent_runs")
+AGENT_ROOT = Path(os.environ.get("AGENT_RUNS", r"D:\agent_runs"))   # A35.3: machine paths from the environment
 STAGES = ["search", "screening", "download_ocr", "extraction", "mechanism_kinetics", "reactor_flowsheet", "parameters",
           "model_code", "model_checks", "feedback", "atomic_model", "analysis", "report"]
 

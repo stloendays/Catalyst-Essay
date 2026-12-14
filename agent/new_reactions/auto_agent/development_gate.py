@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 A276 = "A27.6"
-VERSION = "A35.2"
+VERSION = "A35.3"
 BLIND = {"nh3dec", "nh3", "meoh"}
 DEVELOPMENT = {"ch4": True, "pdh": False}
 

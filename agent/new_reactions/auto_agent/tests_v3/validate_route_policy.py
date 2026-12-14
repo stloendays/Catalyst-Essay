@@ -4,7 +4,7 @@ personal quota 5 h after it ran out. Offline, fake clients."""
 d = tempfile.mkdtemp()
 os.environ["LLM_POLICY_FILE"] = d + "/p.json"; os.environ["LLM_SPEND_FILE"] = d + "/s.json"
 json.dump({"routes": ["api-yes-personal", "advisor-openai"], "advisor_cap_usd": 40, "return_after_s": 5}, open(d + "/p.json", "w"))
-sys.path.insert(0, r"D:/论文-AI4S/wt-v34/agent/extraction")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "extraction"))  # this checkout (was another worktree)
 import llm_route as L
 assert L.ROUTES == ("api-yes-personal", "advisor-openai") and L.ADVISOR_CAP_USD == 40 and L.RETURN_AFTER_S == 5
 mk = lambda route, model: types.SimpleNamespace(_route=route)
