@@ -5,11 +5,10 @@ TRC-based heat capacities above 575-675 K, wide-range vapour pressures, new spec
 registry (reactions.json)."""
 import run_a276_campaign as driver   # first: puts auto_agent on sys.path
 import run_a352_campaign
-import development_gate  # noqa: E402
 
 
 class Campaign(run_a352_campaign.Campaign):
-    version = development_gate.VERSION
+    version = "A36"            # literal: importing development_gate here made the freeze use the checkout copy
     run_tag = "a36"
     base_registration = "PREREG_A352_BLIND3.json"
     registration = "PREREG_A36_BLIND3.json"
