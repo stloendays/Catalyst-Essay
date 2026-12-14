@@ -562,6 +562,10 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
                                                n_max=self.n_max, max_turns=self.max_turns)
             if self.atomic:
                 instructions += ATOMIC_PROMPT
+                if getattr(self, "atomic_report_only", False):   # A36.1 (user 2026-12-14): reported, not scored
+                    instructions += ("\nA36.1: for this reaction the atomic layer is reported, not scored. Build atomic.py "
+                                     "and run check_atomic and run_three_optima; if check_atomic still fails after the "
+                                     "atomic stage, state the reason in report.md and continue: it does not block finish.")
             keep = ("search_papers", "screen_papers", "download_papers", "ocr_papers", "extract_papers", "read_file", "write_file", "finish")
             tools = BUILD_TOOLS + [t for t in FULL_TOOLS + TOOLS if t.get("name") in keep and t.get("type") == "function"]
             if self.atomic:
@@ -1195,6 +1199,8 @@ if __name__ == "__main__":
     ap.add_argument("--build", default=None, help="pdh|ch4|nh3|meoh: the agent builds the plant model itself (workspace D:/agent_runs)")
     ap.add_argument("--reuse-extraction", action="store_true", help="opt in to V3.4 PDF/prompt/model extraction cache")
     ap.add_argument("--atomic", action="store_true", help="with --build: literature-built atomic model and three optima")
+    ap.add_argument("--atomic-report-only", action="store_true",
+                    help="with --atomic: the atomic layer is built and reported but does not block finish (A36.1)")
     a = ap.parse_args()
     if a.atomic and not a.build:
         ap.error("--atomic requires --build")
@@ -1203,6 +1209,7 @@ if __name__ == "__main__":
                   a.extract_model, a.lean, a.build, a.atomic, a.max_usd, a.reuse_extraction)
     except BaseException as exc:            # nothing ran yet; the campaign driver reads the printed cause
         sys.exit(close_after_exception(None, exc) or 1)
+    run.atomic_report_only = bool(a.atomic_report_only and a.atomic)
     try:
         run.run()
     except BaseException as exc:

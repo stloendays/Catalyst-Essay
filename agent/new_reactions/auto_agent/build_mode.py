@@ -1718,7 +1718,7 @@ class BuildMixin:
         import a22
         if a22.a22_on(self):                   # A22: reference at the design optimum, near-tie ranking present
             errors += a22.finish_errors(self)
-        if getattr(self, "atomic", False):
+        if getattr(self, "atomic", False) and not getattr(self, "atomic_report_only", False):
             for name in ("atomic_check.json", "three_optima.json"):
                 p = self.ws / name
                 d = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}

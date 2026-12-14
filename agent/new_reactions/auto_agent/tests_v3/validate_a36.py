@@ -113,17 +113,43 @@ class Registry(unittest.TestCase):
             hold = json.loads((HERE / "holdout" / f"{k}.json").read_text(encoding="utf-8"))
             self.assertTrue(hold["dois"] and hold["keyword_sets"] and hold["targets"])
             for t in hold["targets"].values():
-                self.assertTrue(t["quantity"].startswith("boundary_in:") and t["value"] > 0 and t["tol"] and t["source"])
-                self.assertIn(t["quantity"].split(":", 1)[1], pg.THERMO)
+                self.assertTrue(t["value"] > t["bound"] >= 0 and t["source"] and "tol" not in t)   # formula only
+                if t["quantity"].startswith("boundary_in:"):
+                    self.assertIn(t["quantity"].split(":", 1)[1], pg.THERMO)
+                else:
+                    self.assertIn(t["quantity"], ("total_cost", "capex_usd_per_t_y"))
             self.assertEqual(hold["pass_rule"]["min_within"], len(hold["targets"]))
+            self.assertEqual(hold["price_basis"]["price_year"], 2024)
 
     def test_target_scoring(self):
         import evaluate_builds
         hold = json.loads((HERE / "holdout" / "acro_gly.json").read_text(encoding="utf-8"))
         ref = dict(balances=dict(capacity_t_per_y=40000.0), parts={}, cost_usd_per_t=1.0,
                    physics=dict(boundary=dict(in_t_per_t={"HOCH2CHOHCH2OH": 2.2})))
+        ref["cost_usd_per_t"] = 900.0
         scored = evaluate_builds.evaluate_targets(ref, hold["targets"])
-        self.assertTrue(scored["glycerol per t acrolein"]["within"])
+        g = scored["glycerol per t acrolein"]
+        self.assertTrue(g["within"])
+        self.assertAlmostEqual(g["tol_abs"], 0.3 * (2.12 - g["bound"]))
+        self.assertFalse(scored["plant cost 2024 USD per t acrolein"]["within"])     # 900 vs 802.9 +- 91.5
+        ref["physics"]["boundary"]["in_t_per_t"]["HOCH2CHOHCH2OH"] = 2.30
+        self.assertFalse(evaluate_builds.evaluate_targets(ref, hold["targets"])["glycerol per t acrolein"]["within"])
+        nh3dec = json.loads((HERE / "holdout" / "nh3dec.json").read_text(encoding="utf-8"))
+        self.assertTrue(all("bound" not in t for t in nh3dec["targets"].values()), "historical targets frozen")
+
+    def test_atomic_report_only(self):
+        import reactions
+        import a18_state
+        self.assertEqual(reactions.flags("odhe"), ["--atomic", "--atomic-report-only"])
+        self.assertEqual(reactions.flags("nh3"), ["--atomic"])
+        import tempfile
+        ws = Path(tempfile.mkdtemp())
+        (ws / "model_check.json").write_text('{"passed": true}')
+        (ws / "atomic_check.json").write_text('{"passed": false}')
+        h = SimpleNamespace(ws=ws, atomic=True, atomic_report_only=False, _fingerprint=lambda: None)
+        self.assertFalse(a18_state.checks_passed(h))
+        h.atomic_report_only = True
+        self.assertTrue(a18_state.checks_passed(h), "a failed atomic check does not block a report-only build")
 
     def test_campaign_tasks(self):
         import run_a36_new_campaign as new
@@ -131,7 +157,8 @@ class Registry(unittest.TestCase):
         prior = json.loads((HERE / "holdout" / "PREREG_A352_BLIND3.json").read_text(encoding="utf-8"))
         tasks = new.Campaign.tasks(c, prior)
         self.assertEqual(list(tasks), ["odhe", "ocm", "acro_c3", "acro_gly"])
-        self.assertTrue(all("optimize_design" in t["reaction"] and t["flags"] == [] for t in tasks.values()))
+        self.assertTrue(all("optimize_design" in t["reaction"] and t["flags"] == ["--atomic", "--atomic-report-only"]
+                            for t in tasks.values()))
 
 
 class Disabled(unittest.TestCase):

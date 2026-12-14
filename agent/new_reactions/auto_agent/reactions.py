@@ -26,7 +26,8 @@ def test_keys():
 
 
 def flags(key):
-    return ["--atomic"] if REACTIONS[key]["atomic"] else []
+    atomic = REACTIONS[key]["atomic"]
+    return ["--atomic", "--atomic-report-only"] if atomic == "report" else ["--atomic"] if atomic else []
 
 
 def task(key):

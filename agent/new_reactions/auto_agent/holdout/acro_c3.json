@@ -1,7 +1,7 @@
 {
  "rxn": "acro_c3",
  "written": "2026-12-14",
- "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "status": "2026-12-14 (Claude): price year 2024 and the formula tolerance (user decisions of 2026-12-14); atomic layer reported, not scored.",
  "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). Propylene oxidation TEA: Yang 2022. Getsoian 2014 (seven Bi-based oxides), Schuh 2015 and other catalyst papers are allowed inputs.",
  "sources": [
   {
@@ -57,9 +57,16 @@
   "propylene per t acrolein": {
    "quantity": "boundary_in:C3H6",
    "value": 0.844,
-   "tol": 0.1,
-   "definition": "fresh propylene entering the battery limit, t per t acrolein",
-   "source": "Yang 2022 SI Table S2: reactor feed 27,732.21 kg/h at C3H6 0.1629 minus recovered propylene 374.02 kg/h at 0.8019, per 5,000 kg/h acrolein (computed); stoichiometric minimum 0.751; tolerance draft"
+   "bound": 0.7506,
+   "source": "Yang 2022 SI Table S2 (computed: reactor feed minus recovered propylene, per 5,000 kg/h)",
+   "tolerance_abs": 0.028
+  },
+  "plant cost 2024 USD per t acrolein": {
+   "quantity": "total_cost",
+   "value": 1124.7,
+   "bound": 744.7,
+   "source": "Yang 2022: 8,873 CNY/t, propylene 81.46 % of it; propylene 0.844 t/t at 992.1 USD/t; remainder 287.4 USD/t at 6.4508 CNY/USD (2021) x CEPCI 2024/2021; Chinese capital basis (fixed assets 4,173 x 10^4 CNY) reported, not gated",
+   "tolerance_abs": 114.0
   }
  },
  "reported_not_gated": {
@@ -89,7 +96,18 @@
   }
  },
  "pass_rule": {
-  "min_within": 1,
-  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+  "min_within": 2,
+  "rule": "plant targets: pass = all within the formula tolerance 0.3 x (target - bound) (evaluate_builds.formula_tolerance); partial = all within twice it; fail otherwise. reported_not_gated entries and the atomic layer are reported only."
+ },
+ "price_basis": {
+  "price_year": 2024,
+  "rule": "Gated targets of the four new reactions on one price basis and one tolerance rule (user 2026-12-14). Price year 2024 (prices.json basis, US Gulf Coast 2024 USD). One restatement rule for every public plant study: cost_2024 = key-feed consumption printed by the study x prices.json 2024 price + (study cost - study key-feed cost) x FX(study year, annual average, USD per unit) x CEPCI(2024)/CEPCI(year) Capital: study fixed capital x FX x CEPCI ratio, gated only when the study's cost basis is US or European (the basis of the Turton equipment costs the builds use); other bases are reported. Tolerance: evaluate_builds.formula_tolerance, 0.3 x (target - physical bound); bound = stoichiometric feed per t for feed targets, stoichiometric feed x 2024 price for cost targets, 0 for capital. FX: Federal Reserve G.5A annual averages (USD per EUR 2019 1.1194; CNY per USD 2021 6.4508). CEPCI: unitops_equipment.",
+  "fx": "Federal Reserve G.5A annual averages: https://www.federalreserve.gov/releases/g5a/20200102/default.htm (EUR 2019), https://www.federalreserve.gov/releases/g5a/20250106/default.htm (CNY 2021)",
+  "cepci": {
+   "2019": 607.5,
+   "2021": 708.0,
+   "2023": 797.9,
+   "2024": 797.9
+  }
  }
 }

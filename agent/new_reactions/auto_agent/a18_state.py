@@ -168,7 +168,7 @@ def _passed_current(h, name):
 def checks_passed(h):
     """model_check passed on the current inputs and, for a run with an atomic model, atomic_check passed."""
     ok = _passed_current(h, "model_check.json")
-    if ok and getattr(h, "atomic", False):
+    if ok and getattr(h, "atomic", False) and not getattr(h, "atomic_report_only", False):
         ok = bool((_json(h.ws / "atomic_check.json") or {}).get("passed"))
     return ok
 
@@ -232,7 +232,8 @@ def next_action(h, issues):
         return "write model.py"
     if not _passed_current(h, "model_check.json"):
         return "fix model.py for the failing checks above, then check_model"
-    if getattr(h, "atomic", False) and not (_json(h.ws / "atomic_check.json") or {}).get("passed"):
+    if (getattr(h, "atomic", False) and not getattr(h, "atomic_report_only", False)
+            and not (_json(h.ws / "atomic_check.json") or {}).get("passed")):
         return "fix atomic.py, then check_atomic"
     text = " ".join(issues)
     if "missing evidence_debt.json" in text or "rerun assess_assumptions" in text:

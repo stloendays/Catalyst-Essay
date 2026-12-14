@@ -1,7 +1,7 @@
 {
  "rxn": "odhe",
  "written": "2026-12-14",
- "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "status": "2026-12-14 (Claude): price year 2024 and the formula tolerance (user decisions of 2026-12-14); atomic layer reported, not scored.",
  "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). ODHE TEA: Chen 2024. The B-CHA catalyst paper (Kuo et al., Appl. Catal. A 2024) is an allowed input (the Kuo dissertation is withheld because it quotes the TEA result), as are the M1 data (Donaubauer 2020, Rivera 2025).",
  "sources": [
   {
@@ -78,9 +78,23 @@
   "ethane per t ethylene": {
    "quantity": "boundary_in:C2H6",
    "value": 1.234,
-   "tol": 0.1,
-   "definition": "fresh ethane entering the battery limit, t per t ethylene",
-   "source": "Chen 2024 Section 3.2: 113 t/h ethane -> 91.6 t/h ethylene (overall 80.8 mol%); tolerance draft: stoichiometric minimum 1.072, steam cracking 1.108 in the same study"
+   "bound": 1.0719,
+   "source": "Chen 2024 Section 3.2: 113 t/h ethane -> 91.6 t/h ethylene; ESI Table S3: 1.24 kg/kg",
+   "tolerance_abs": 0.0486
+  },
+  "plant cost 2024 USD per t ethylene": {
+   "quantity": "total_cost",
+   "value": 717.7,
+   "bound": 151.6,
+   "source": "Chen 2024 MSP 790 USD/t (2023 USD); ethane 1.234 t/t at 200 USD/t (ESI note 4) replaced by 141.4 USD/t (prices.json); remainder 543.2 USD/t x CEPCI 2024/2023",
+   "tolerance_abs": 169.83
+  },
+  "fixed capital 2024 USD per annual t": {
+   "quantity": "capex_usd_per_t_y",
+   "value": 890.3,
+   "bound": 0.0,
+   "source": "Chen 2024 ESI Table S2: direct 407.79 + indirect 244.78 MM$ (working capital and land excluded), 733,000 t/y (ESI note 1), CEPCI 2024/2023; US basis",
+   "tolerance_abs": 267.09
   }
  },
  "reported_not_gated": {
@@ -129,7 +143,18 @@
   }
  },
  "pass_rule": {
-  "min_within": 1,
-  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+  "min_within": 3,
+  "rule": "plant targets: pass = all within the formula tolerance 0.3 x (target - bound) (evaluate_builds.formula_tolerance); partial = all within twice it; fail otherwise. reported_not_gated entries and the atomic layer are reported only."
+ },
+ "price_basis": {
+  "price_year": 2024,
+  "rule": "Gated targets of the four new reactions on one price basis and one tolerance rule (user 2026-12-14). Price year 2024 (prices.json basis, US Gulf Coast 2024 USD). One restatement rule for every public plant study: cost_2024 = key-feed consumption printed by the study x prices.json 2024 price + (study cost - study key-feed cost) x FX(study year, annual average, USD per unit) x CEPCI(2024)/CEPCI(year) Capital: study fixed capital x FX x CEPCI ratio, gated only when the study's cost basis is US or European (the basis of the Turton equipment costs the builds use); other bases are reported. Tolerance: evaluate_builds.formula_tolerance, 0.3 x (target - physical bound); bound = stoichiometric feed per t for feed targets, stoichiometric feed x 2024 price for cost targets, 0 for capital. FX: Federal Reserve G.5A annual averages (USD per EUR 2019 1.1194; CNY per USD 2021 6.4508). CEPCI: unitops_equipment.",
+  "fx": "Federal Reserve G.5A annual averages: https://www.federalreserve.gov/releases/g5a/20200102/default.htm (EUR 2019), https://www.federalreserve.gov/releases/g5a/20250106/default.htm (CNY 2021)",
+  "cepci": {
+   "2019": 607.5,
+   "2021": 708.0,
+   "2023": 797.9,
+   "2024": 797.9
+  }
  }
 }

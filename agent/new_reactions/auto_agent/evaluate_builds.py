@@ -64,6 +64,17 @@ def common_records(rx, runs=None):
     return out
 
 
+# A36.1 (user 2026-12-14: one formula for every tolerance, not set per reaction). A target with a physical lower
+# bound gets the tolerance TOL_FRACTION x (target - bound): the 30 % accuracy of an AACE 18R-97 Class 4 estimate applied
+# to the part of the quantity above its physical minimum (feed above stoichiometry; cost above the stoichiometric feed
+# cost; capital above zero).
+TOL_FRACTION = 0.3
+
+
+def formula_tolerance(target_value, bound):
+    return TOL_FRACTION * (target_value - bound)
+
+
 def within(v, target, tol):
     lo, hi = (target * (1 + tol[0]), target * (1 + tol[1])) if isinstance(tol, list) else (target * (1 - tol), target * (1 + tol))
     return lo <= v <= hi
@@ -144,8 +155,12 @@ def _evaluate_target(ref, t, run):
                "capital_share": ref["parts"].get("capital", 0) / ref["cost_usd_per_t"],
                "total_cost": ref["cost_usd_per_t"]}.get(quantity)
     value = scaled_target(t, b.get("capacity_t_per_y"))
+    if "bound" in t:                      # A36.1: tolerance from the formula, not per target
+        t = dict(t, tol_abs=formula_tolerance(value, float(t["bound"])))
     scored = dict(model=got, target=value, tol=t.get("tol"),
                      within=False if got is None else abs(got-value) <= t["tol_abs"] if "tol_abs" in t else within(got, value, t["tol"]), source=t["source"])
+    if "bound" in t:
+        scored.update(bound=t["bound"], tol_formula=f"{TOL_FRACTION} x (target - bound)")
     if "tol_abs" in t:
         scored["tol_abs"] = t["tol_abs"]
     if got is None:

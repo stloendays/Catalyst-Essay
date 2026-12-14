@@ -1,7 +1,7 @@
 {
  "rxn": "ocm",
  "written": "2026-12-14",
- "status": "draft 2026-12-14 (Claude), before the advisor review of the four reactions. Gated targets are the price-independent quantities printed in the main text of the public study; cost, capital and energy are reported only, until the price year (study year vs prices.json 2024 USD) and the tolerances are fixed.",
+ "status": "2026-12-14 (Claude): price year 2024 and the formula tolerance (user decisions of 2026-12-14); atomic layer reported, not scored.",
  "note": "Evaluation side only. Only dois, url_fragments and keyword_sets reach a build (campaign prepare). OCM TEA: Cruellas 2019 (and its Spallina 2017 basis). The catalyst data (Nguyen 2020 library, Kim 2021, Nishimura 2023) and kinetics (Stansch 1997, Alexiadis 2016, Kiani 2021) are allowed inputs.",
  "sources": [
   {
@@ -73,9 +73,16 @@
   "methane per t ethylene": {
    "quantity": "boundary_in:CH4",
    "value": 2.36,
-   "tol": 0.15,
-   "definition": "CH4 in the natural gas entering the battery limit, t per t ethylene",
-   "source": "Cruellas 2019 Table A1: stream P01 88.0 kg/s at CH4 0.920 / C2H6 0.040 / N2 0.030 / CO2 0.010 mol -> 75.3 kg/s CH4 for 31.9 kg/s ethylene (computed); tolerance draft"
+   "bound": 1.1437,
+   "source": "Cruellas 2019 Table A1: P01 88.0 kg/s at CH4 0.920 mol -> 75.3 kg/s CH4 per 31.9 kg/s ethylene",
+   "tolerance_abs": 0.3649
+  },
+  "plant cost 2024 USD per t ethylene": {
+   "quantity": "total_cost",
+   "value": 1684.0,
+   "bound": 158.7,
+   "source": "Cruellas 2019 Table 4: 1541 EUR/t; natural gas 127.1 GJ(LHV)/t (Table A1 P01 with CH4 50.0 and C2H6 47.5 MJ/kg) at 5 EUR/GJ replaced by the 2024 natural gas price on an LHV basis; remainder 1331.3 USD/t at 1.1194 USD/EUR (2019) x CEPCI 2024/2019; capital only in Figs. 6 and 8 (not gated)",
+   "tolerance_abs": 457.59
   }
  },
  "reported_not_gated": {
@@ -108,7 +115,18 @@
   }
  },
  "pass_rule": {
-  "min_within": 1,
-  "rule": "plant targets: pass = all 1 within tolerance; partial = within twice the tolerance; fail otherwise. reported_not_gated entries are compared in the report only."
+  "min_within": 2,
+  "rule": "plant targets: pass = all within the formula tolerance 0.3 x (target - bound) (evaluate_builds.formula_tolerance); partial = all within twice it; fail otherwise. reported_not_gated entries and the atomic layer are reported only."
+ },
+ "price_basis": {
+  "price_year": 2024,
+  "rule": "Gated targets of the four new reactions on one price basis and one tolerance rule (user 2026-12-14). Price year 2024 (prices.json basis, US Gulf Coast 2024 USD). One restatement rule for every public plant study: cost_2024 = key-feed consumption printed by the study x prices.json 2024 price + (study cost - study key-feed cost) x FX(study year, annual average, USD per unit) x CEPCI(2024)/CEPCI(year) Capital: study fixed capital x FX x CEPCI ratio, gated only when the study's cost basis is US or European (the basis of the Turton equipment costs the builds use); other bases are reported. Tolerance: evaluate_builds.formula_tolerance, 0.3 x (target - physical bound); bound = stoichiometric feed per t for feed targets, stoichiometric feed x 2024 price for cost targets, 0 for capital. FX: Federal Reserve G.5A annual averages (USD per EUR 2019 1.1194; CNY per USD 2021 6.4508). CEPCI: unitops_equipment.",
+  "fx": "Federal Reserve G.5A annual averages: https://www.federalreserve.gov/releases/g5a/20200102/default.htm (EUR 2019), https://www.federalreserve.gov/releases/g5a/20250106/default.htm (CNY 2021)",
+  "cepci": {
+   "2019": 607.5,
+   "2021": 708.0,
+   "2023": 797.9,
+   "2024": 797.9
+  }
  }
 }

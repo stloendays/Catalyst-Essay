@@ -529,7 +529,10 @@ def steam_generation(duty, P_steam, latent_kJ_kg=None):
 # CEPCI annual averages, Chemical Engineering magazine, Economic Indicators.
 # Published historical values only; do not extrapolate a future cost year.
 CEPCI = {2001:397.,2005:468.2,2010:550.8,2015:556.8,2018:603.1,2019:607.5,
-         2020:596.2,2021:708.0,2022:816.0,2023:797.9}
+         2020:596.2,2021:708.0,2022:816.0,2023:797.9,
+         # A36.1: the 2024 annual average is subscription data; the 2024 monthly values stayed just below 800 (CE 2024
+         # updates, June final 800.2), so 2024 = the 2023 annual value (difference < 0.5 %).
+         2024:797.9}
 
 
 def cepci(year):
