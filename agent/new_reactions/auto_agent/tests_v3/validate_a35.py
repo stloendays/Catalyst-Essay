@@ -281,6 +281,54 @@ class Checks(unittest.TestCase):
                                                             examples=["switch"]))
         self.assertFalse(any(self.failures.values()))
 
+    def test_matched_transfer_uses_declared_bounds_and_intact_groups(self):
+        # A paper-specific fit and a shared selectivity floor can each change a local winner.
+        params = {"selectivity.floor": .8, "price": 1}
+        points = dict(T_K=500., P_bar=10., per_pass_conversion=.4)
+        recs = [dict(paper="p", idx=i, catalyst=c, S=s) for i, (c, s) in enumerate([("A", .2), ("B", .6)])]
+        rows = [dict(r, plant_T_K=500., plant_P_bar=10., per_pass=.4, cost=c) for r, c in zip(recs, [10., 12.])]
+        ids = {("p", r["idx"]): r for r in recs}
+        def evaluate(r):
+            a = r["catalyst"] == "A"
+            cost = (10. if "paper" in r else 15.) if a else 12.
+            if a and params["selectivity.floor"] < .8:
+                cost += 5
+            point = dict(points)
+            if a and params["selectivity.floor"] > .8:
+                point["P_bar"] = 20.
+            return dict(cost_usd_per_t=cost, operating=point)
+
+        m = SimpleNamespace(PARAMS=params, reference=lambda:dict(cost_usd_per_t=10.), plant_cost=evaluate)
+        ranges = [("selectivity.floor", .6, .9, "assumption"), ("price", .5, 2., "price_table")]
+        out = a35.matched_transfer(m, [rows], ids, dict.fromkeys(ids, .8), ranges)
+        self.assertEqual(out["summary"]["collapsed_S"], 1)
+        self.assertEqual(out["reduced"]["changes"][0]["after"], ["b"])
+        low, high = out["selectivity_endpoints"]
+        self.assertEqual((low["changed"], low["comparable"]), (1, 1))
+        self.assertAlmostEqual(low["max_extra_pct"], 25.)
+        import a22
+        focus = a22.focus(dict(parameters=[dict(parameter="selectivity.floor", cost_swing_pct=.2,
+                                                 matched_changes=bool(low["changed"]))]))
+        self.assertEqual(focus["items"][0]["tier"], "act")
+        self.assertIsNone(high["max_extra_pct"])
+        self.assertEqual((high["changed"], high["comparable"], len(high["excluded"])), (0, 0, 1))
+        self.assertEqual(params, {"selectivity.floor": .8, "price": 1})
+
+    def test_ties_and_invalid_costs_never_create_a_switch(self):
+        rows = [dict(paper="p", idx=i, catalyst=str(i), S=.4, cost=10., plant_T_K=500., plant_P_bar=10.,
+                     per_pass=.4) for i in range(2)]
+        ids = {("p", r["idx"]): r for r in rows}
+        params = {"selectivity.coeff": 0.}
+        def evaluate(r):
+            return dict(cost_usd_per_t=float("nan") if params["selectivity.coeff"] else 10.+int(r["catalyst"])*1e-10,
+                        operating=dict(T_K=500., P_bar=10., per_pass_conversion=.4))
+        m = SimpleNamespace(PARAMS=params, reference=lambda:dict(cost_usd_per_t=10.), plant_cost=evaluate)
+        out = a35.matched_transfer(m, [rows], ids, dict.fromkeys(ids, .8), [("selectivity.coeff", 0., .1, "assumption")])
+        self.assertEqual((out["summary"]["collapsed_S"], out["reduced"]["changed"]), (0, 0))
+        self.assertEqual(len(out["selectivity_endpoints"]), 1)
+        self.assertEqual(out["selectivity_endpoints"][0]["comparable"], 0)
+        self.assertEqual(params["selectivity.coeff"], 0.)
+
     def test_atomic_checks(self):
         self.assertIn("check_atomic", a35.stage_additions("analysis"))
         self.assertNotIn("web_search", a35.stage_additions("feedback"))

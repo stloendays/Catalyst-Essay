@@ -986,6 +986,8 @@ class BuildMixin:
                    n_usable=an.get("n_usable"), open_debt=[x["item"] for x in debt.get("items", []) if x.get("status") == "open"])
         if "matched_choices" in an:
             decision = an["matched_choices"]
+            if "matched_transfer" in an:
+                key["matched_transfer"] = an["matched_transfer"]["summary"]
             key["lowest_costed_record"] = key.pop("cheapest")
             key["matched_productivity_switches"] = [decision["switches"], decision["groups"]]
             key["decision_details"] = "report.md / analysis.json: matched_choices"
@@ -1259,6 +1261,8 @@ class BuildMixin:
             a25.engineering_costed(ref)
         c_ref = ref["cost_usd_per_t"]
         modern = getattr(self, "amendment", "") >= a27.VERSION
+        transfer = a35.revision_352(getattr(self, "amendment", ""))
+        plant_s, matched = {}, []
         rows = []
         for r in recs:
             o = m.plant_cost(r)
@@ -1267,6 +1271,9 @@ class BuildMixin:
             rows.append(dict(r, cost=o["cost_usd_per_t"], **{"part_" + k: v for k, v in o["parts"].items()},
                              plant_T_K=o["operating"].get("T_K"), plant_P_bar=o["operating"].get("P_bar"),
                              per_pass=o["operating"].get("per_pass_conversion")))
+            if transfer:
+                reaction = o.get("accounting", {}).get("engineering", {}).get("reaction") or {}
+                plant_s[r["paper"], r["idx"]] = reaction.get("selectivity", {}).get("actual_key_selectivity")
             if modern:
                 limit = a27.record_limit(m.REACTION, r)
                 rows[-1].update(lab_equilibrium_X=limit, lab_equilibrium_status=a27.equilibrium_status(limit, r["X"]))
@@ -1332,7 +1339,8 @@ class BuildMixin:
                                          lab_T_K=float(best.T_K), lab_P_bar=float(best.P_bar),
                                          lab_pressure_reported=bool(best.lab_pressure_reported),
                                          plant_T_K=float(best.plant_T_K), plant_P_bar=float(best.plant_P_bar))
-                s["matched_choices"] = a27.matched_choices(m, rows, amendment=self.amendment)
+                s["matched_choices"] = a27.matched_choices(m, rows, amendment=self.amendment,
+                                                           matched_groups=matched if transfer else None)
             try:                               # A22: three defined cost metrics, catalyst table, report figures
                 import a22_metrics
                 mt, table = a22_metrics.analyse(m, df, ref, recs, s["a22_ranking"])
@@ -1347,6 +1355,9 @@ class BuildMixin:
                                                                  (ideal_p or {}).get("parts"), med_p, best_p, metrics=mt)
             except Exception as e:  # noqa: BLE001
                 s["a22_metrics_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+        if transfer:
+            s["matched_transfer"] = a35.matched_transfer(
+                m, matched, {(r["paper"], r["idx"]): r for r in recs}, plant_s, _sensitivity_items(self))
         if fresh:
             s["input_fingerprint"] = fp
             s["attribution_records_costed"] = {k: {"costed": n, "attempted": len(recs)} for k, n in attr_costed.items()}
@@ -1355,7 +1366,8 @@ class BuildMixin:
             choices = s["matched_choices"]
             return json.dumps(dict(n_usable=s["n_usable"], reference=s["reference"], lowest_costed_record=s["cheapest"],
                                    matched_groups=choices["groups"], productivity_switches=choices["switches"],
-                                   details="analysis.json and report.md"))
+                                   details="analysis.json and report.md",
+                                   **({"matched_transfer": s["matched_transfer"]["summary"]} if transfer else {})))
         return json.dumps(s, default=str)
 
     def finish_build(self):
@@ -1705,7 +1717,8 @@ class BuildMixin:
         return errors
 
     def b_run_sensitivity(self):
-        if a25.enabled(self) and not a25.checkpoint(self, "run_analysis"):
+        analysis = a25.checkpoint(self, "run_analysis")
+        if a25.enabled(self) and not analysis:
             return "refused: run_analysis on current inputs first"
         if a25.checkpoint(self, "run_sensitivity"):
             return a25.reuse_reply("run_sensitivity")
@@ -1714,8 +1727,17 @@ class BuildMixin:
         res = run_sensitivity(self)
         if a22_on(self):                       # A22: value-of-information priority list
             import a22
+            transfer = analysis.get("matched_transfer")
+            if transfer:
+                moved = {case["parameter"] for case in transfer["selectivity_endpoints"] if case["changed"]}
+                for row in res["parameters"]:
+                    row["matched_changes"] = row["parameter"] in moved
             res["focus"] = a22.focus(res)
             (self.ws / "focus.json").write_text(json.dumps(res["focus"], indent=1, default=str), encoding="utf-8")
+            if transfer:
+                return json.dumps(dict(reference_cost=res["reference_cost"], conclusion_robust=res["conclusion_robust"],
+                                       priorities=res["focus"]["items"][:3], infeasible_bounds=len(res["infeasible_bounds"]),
+                                       details="sensitivity.json and focus.json"), default=str)
         return json.dumps(res, default=str)
 
     def b_check_atomic(self):
@@ -2010,7 +2032,7 @@ def run_sensitivity(h, max_records=80):
                                       ranking_spearman_min=min((r["min_spearman"] for r in rows if r["min_spearman"] is not None), default=None)))
     if keep_going:
         out["infeasible_bounds"] = infeasible
-    reply = dict(out, parameters=rows[:15])
+    reply = dict(out, parameters=rows if a35.revision_352(getattr(h, "amendment", "")) else rows[:15])
     if score_decision:
         out["scenario_decision"] = sensitivity_decision.compare(
             decision_records, scenarios, skipped, n_total=len(all_records),

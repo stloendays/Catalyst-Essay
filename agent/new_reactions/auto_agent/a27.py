@@ -208,7 +208,7 @@ def _property_test(m, lab, plant, *, crossover=False):
     return dict(result, status="evaluated")
 
 
-def matched_choices(m, rows, *, amendment=VERSION):
+def matched_choices(m, rows, *, amendment=VERSION, matched_groups=None):
     """Compare productivity and plant cost within a paper and reported lab/realised plant settings."""
     groups, excluded = defaultdict(list), Counter()
     for row in rows:
@@ -227,6 +227,8 @@ def matched_choices(m, rows, *, amendment=VERSION):
         key = (row["paper"], *(round(v, 8) for v in axes), mass_basis, _space_velocity(row), number(row.get("time_on_stream_h")))
         groups[key].append(row)
     matched = {k: rs for k, rs in groups.items() if len({a22._catkey(r["catalyst"]) for r in rs}) >= 2}
+    if matched_groups is not None:
+        matched_groups.extend(matched.values())
     excluded["no_second_catalyst"] = sum(len(rs) for k, rs in groups.items() if k not in matched)
     switches = []
     for key, rs in matched.items():

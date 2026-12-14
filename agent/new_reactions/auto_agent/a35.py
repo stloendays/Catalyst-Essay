@@ -4,7 +4,7 @@ import math
 import a34
 import development_gate
 
-VERSION = "A35.1"
+VERSION = "A35.2"
 
 
 def revision_351(version):
@@ -117,25 +117,111 @@ class RecordAudit:
                 stats.update(max_relative_difference=diff, largest=dict(record=tag, full=full, contract=cost))
 
 
+def revision_352(version):
+    major, _, minor = (version or "").partition(".")
+    return development_gate.at_least(version, 36) or (major == "A35" and minor.isdecimal() and int(minor) >= 2)
+
+
+def matched_transfer(model, groups, records, plant_s, ranges):
+    """Reprice intact matched groups. A failed alternative never removes a competitor from a group."""
+    import a22
+    import a25
+    import a27
+
+    def winners(rows, costs):
+        best = min(costs)
+        return sorted({a22._catkey(r["catalyst"]) for r, c in zip(rows, costs, strict=True)
+                       if math.isclose(c, best, rel_tol=1e-9, abs_tol=1e-9)})
+
+    def priced(out):
+        cost = float(a25.engineering_costed(out)["cost_usd_per_t"])
+        if not math.isfinite(cost) or cost <= 0:
+            raise ValueError("invalid plant cost")
+        return cost
+
+    baselines, compressed = [], []
+    for rows in groups:
+        ids = [(r["paper"], r["idx"]) for r in rows]
+        lab = [a27.number(r.get("S")) for r in rows]
+        plant = [a27.number(plant_s[k]) for k in ids]
+        if None not in lab and None not in plant and len(set(lab)) > 1 and len({round(x, 8) for x in plant}) == 1:
+            compressed.append(dict(paper=ids[0][0], indices=[i for _, i in ids],
+                                   lab_S=[min(lab), max(lab)], plant_S=plant[0]))
+        baselines.append((rows, ids, winners(rows, [r["cost"] for r in rows])))
+
+    def compare(portable):
+        changed, excluded = [], []
+        for rows, ids, before in baselines:
+            group = dict(paper=ids[0][0], indices=[i for _, i in ids])
+            costs = []
+            try:
+                for r, key in zip(rows, ids, strict=True):
+                    rec = records[key]
+                    out = model.plant_cost(a34.portable(rec) if portable else dict(rec))
+                    costs.append(priced(out))
+                    point = out["operating"]
+                    if any(round(float(point[field]), 8) != round(float(r[axis]), 8)
+                           for field, axis in zip(("T_K", "P_bar", "per_pass_conversion"), a27.PLANT, strict=True)):
+                        raise ValueError("operating point changed")
+            except Exception as error:  # Generated models can reject a bound or lack evidence on a reduced record.
+                if type(error).__name__ == "ToolTimeout":
+                    raise
+                excluded.append(dict(group, reason=str(error)[:150]))
+                continue
+            after = winners(rows, costs)
+            if after != before:
+                # Give every tied original winner its best entry under the alternative.
+                retained = min(c for r, c in zip(rows, costs, strict=True) if a22._catkey(r["catalyst"]) in before)
+                best = min(costs)
+                changed.append(dict(group, before=before, after=after, retained_cost=retained,
+                                    new_minimum=best, extra_pct=100 * (retained / best - 1)))
+        return dict(comparable=len(groups) - len(excluded), changed=len(changed), changes=changed, excluded=excluded,
+                    max_extra_pct=max((r["extra_pct"] for r in changed), default=0.) if len(groups) > len(excluded) else None)
+
+    reduced = compare(True)
+    endpoints = []
+    for key, low, high, _ in ranges:
+        if not groups or "selectiv" not in key.lower():
+            continue
+        original = model.PARAMS[key]
+        try:
+            for side, v in (("low", low), ("high", high)):
+                if v == original:
+                    continue
+                model.PARAMS[key] = v
+                case = dict(parameter=key, side=side, value=v)
+                try:
+                    priced(model.reference())
+                except Exception as error:
+                    if type(error).__name__ == "ToolTimeout":
+                        raise
+                    endpoints.append(dict(case, comparable=0, changed=0, reference_error=str(error)[:150]))
+                    continue
+                endpoints.append(dict(case, **compare(False)))
+        finally:
+            model.PARAMS[key] = original
+    summary = dict(groups=len(groups), collapsed_S=len(compressed),
+                   reduced_changed=reduced["changed"], reduced_comparable=reduced["comparable"],
+                   reduced_max_extra_pct=reduced["max_extra_pct"],
+                   selectivity_endpoints=len(endpoints), comparable_endpoints=sum(x["comparable"] > 0 for x in endpoints))
+    if endpoints:
+        extreme = max(endpoints, key=lambda x: (x["changed"], x.get("max_extra_pct") or 0., x["comparable"]))
+        summary["most_changes"] = {k: extreme.get(k) for k in ("parameter", "side", "changed", "comparable", "max_extra_pct")}
+    return dict(summary=summary, collapsed=compressed, reduced=reduced, selectivity_endpoints=endpoints)
+
+
 PROMPT = """
-A35.1: open local data beside model.py with Path(__file__).with_name("sources.csv"). Use the
-purchased_fuel_GJ_per_t returned by unitops.fired_heater. Do not add purchased_energy_GJ_per_t
-again or modify library functions. catalyst_inventory takes production in kg product per hour
-(capacity_t_per_y*1000/hours_per_y), rate in kg product/kg catalyst/h and mean activity separately.
-The reduced input must also close the cost sum and pass engineering.
-Review record_audit.selectivity_transfer.largest_shared if different lab selectivities become the same
-plant value. A single catalyst benchmark cannot establish a floor for all catalysts. Check its scope
-against the source and operating conditions. For a shared assumption, test how it affects the choice.
-A35: check_model applies the feed price floor to the reference and every usable record, including
-the version without paper or idx. Use finite positive costs. Review record_audit in model_check.json
-for cost changes when the evaluation fields alone are available. If a kinetic fit needs paper-specific
-evidence, check choice_transfer for changes in the cheapest catalyst within a paper. Explain how you
-would price a record with no known paper. This test does not replace matched-condition comparisons.
-For atomic work, collect sources with web_search in parameters before atomic_model, write atomic.py
-before the first check_model, pass check_atomic and run_analysis on current inputs before run_three_optima. Recheck
-atomic inputs in analysis when necessary. Read decisions.jsonl for the decisions. Before finish,
-fill all required report fields with fill_report.
-Report descriptor_support.matched / usable. Above-peak and no-root records use residuals; they are not
-descriptor solutions. If the reference needs a multiplier, label the cost change as conditional on that
-multiplier. Check rate units and site density against sources, preserving the declared physical domain.
+A35.2: open data relative to Path(__file__).with_name("sources.csv"). Count fired_heater.purchased_fuel_GJ_per_t
+once. Pass catalyst_inventory production (capacity_t_per_y*1000/hours_per_y), rate and mean activity separately.
+check_model checks full and ten-field records (without paper or idx) for engineering, fresh feed prices and
+cost sums. Use the supplied measurements when source-specific fits are unavailable.
+Derive plant selectivity per catalyst and condition. A single catalyst cannot establish a common floor.
+For a shared transfer assumption, name its ranged parameter with "selectivity" and cite the applicable
+evidence. Review matched_transfer in analysis.json: collapsed_S counts matched groups losing all measured
+selectivity variation. max_extra_pct is the largest cost penalty for keeping a nominal winner under
+that scenario. Check the evidence where choices are costly to reverse. Never tune to keep a winner.
+For atomic work, collect sources with web_search in parameters, write atomic.py before check_model, pass
+check_atomic and run_analysis before run_three_optima. Report descriptor_support.matched / usable.
+Above-peak and no-root rates need residuals. Check rate units, site density and reference multipliers
+against evidence. Read decisions.jsonl and complete required fields with fill_report before finish.
 """

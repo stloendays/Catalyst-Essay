@@ -80,6 +80,7 @@ class MemoryStatus(ctypes.Structure):
 
 
 class Campaign:
+    scheduling = "Commit before first blind slot, one at a time in reaction order, full nine authorized."
     version = VERSION
     run_tag = "a276"
     base_registration = "PREREG_A275_BLIND3.json"
@@ -242,7 +243,7 @@ class Campaign:
                            agent=dict(prior["agent"], literature_pool=self.literature_pool),
                            tasks=prior["tasks"], slots=plan, development=evidence,
                            shared_within_reaction=self.shared_within_reaction,
-                           scheduling="Commit before first blind slot, one at a time in reaction order, full nine authorized.",
+                           scheduling=self.scheduling,
                            runtime_sha256=files, scoring_sha256=score_files)
         write(file, self.frozen)
         rel = str(file.relative_to(REPO))

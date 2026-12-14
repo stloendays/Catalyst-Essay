@@ -624,7 +624,8 @@ def focus(sens):
     rows = []
     for p in sens.get("parameters", []) or []:
         sw = p.get("cost_swing_pct")
-        ch = bool(p.get("cheapest_changes")) or (p.get("min_spearman") is not None and p["min_spearman"] < 0.9)
+        ch = bool(p.get("cheapest_changes") or p.get("matched_changes")) or (
+            p.get("min_spearman") is not None and p["min_spearman"] < 0.9)
         rows.append(dict(parameter=p.get("parameter"), cost_swing_pct=sw, ranking_changes=ch, tier=tier(sw, ch)))
     order = {"model_breaks": 0, "act": 1, "check": 2, "accept": 3}
     rows.sort(key=lambda r: (order[r["tier"]], -(r["cost_swing_pct"] or 0)))
