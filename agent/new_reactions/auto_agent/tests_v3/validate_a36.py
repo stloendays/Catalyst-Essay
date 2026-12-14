@@ -109,6 +109,7 @@ class Registry(unittest.TestCase):
             self.assertEqual(card["reaction_key"], k)
             self.assertIn(card["product"]["species"], pg.THERMO)
             self.assertIn("task card", a22.card_text(card))
+            self.assertIn("type=assumption with source 'task_card.json'", a22.card_text(card))   # gate-consistent
             hold = json.loads((HERE / "holdout" / f"{k}.json").read_text(encoding="utf-8"))
             self.assertTrue(hold["dois"] and hold["keyword_sets"] and hold["targets"])
             for t in hold["targets"].values():

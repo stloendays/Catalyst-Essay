@@ -177,7 +177,10 @@ def card_text(card):
                  "field holds; records may leave it empty")
     if card.get("note"):
         L.append("- " + card["note"])
-    L.append("Cite these as type=published with source 'task_card.json' and location the card field.")
+    # A36: the basis and source gates require a URL or DOI for type=published; every A33-A35.2 build (23/23) had its
+    # first flowsheet refused for citing the card as published. The card is a fixed client specification: assumption.
+    L.append("Cite these as type=assumption with source 'task_card.json', location the card field, and low = high = "
+             "the card value.")
     return "\n".join(L)
 
 
