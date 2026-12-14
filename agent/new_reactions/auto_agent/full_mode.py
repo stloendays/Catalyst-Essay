@@ -193,9 +193,11 @@ class FullMixin:
     def f_extract_papers(self, reaction, key_reactant, product, cofeed, scope):
         def factory():
             return self.extract_router.client
+        import a362
         rows = chain.extract(self.ws, factory, self.extract_model, reaction, key_reactant, product,
                              None if cofeed.lower() == "none" else cofeed, scope, workers=self.extract_workers,
-                             usage_csv=self.ws / "token_usage_extract.csv")
+                             usage_csv=self.ws / "token_usage_extract.csv",
+                             **({"multiproduct": True} if a362.on(self) else {}))
         for r in rows:
             if "prompt_tokens" in r:
                 self.tok["extract_in"] += r["prompt_tokens"]

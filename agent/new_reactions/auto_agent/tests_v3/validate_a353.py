@@ -162,9 +162,11 @@ class TerminalLedger(unittest.TestCase):
         import a35
         import development_gate
         import run_a36_campaign as c
+        import run_a36_new_campaign as n
         self.assertTrue(development_gate.at_least(development_gate.VERSION, 36))
         self.assertTrue(a35.on(types.SimpleNamespace(amendment="A36")) and a35.revision_351("A36"))
-        self.assertEqual(c.Campaign.version, development_gate.VERSION)
+        self.assertEqual(c.Campaign.version, "A36")                  # the historical series run of 2026-12-14
+        self.assertEqual(n.Campaign.version, development_gate.VERSION)  # the new-reaction series uses this release
 
 
 if __name__ == "__main__":

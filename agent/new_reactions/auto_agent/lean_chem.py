@@ -267,7 +267,10 @@ def extract_papers(h, reaction, key, product, cofeed, scope, trim=False):
     import full_mode
     chain = full_mode.chain
     cache = ExtractionCache(getattr(h, 'extraction_cache_root', os.environ.get('EXTRACTION_CACHE_DIR', r'D:\agent_runs\_extraction_cache')))
-    system = chain.EXTRACT_PROMPT.format(reaction=reaction, key=key, product=product, cofeed=cofeed or 'none', scope=scope)
+    import a362
+    multiproduct = a362.on(h)                 # A36.2: the cache keys on the prompt and schema actually sent
+    template, schema = chain.profile(multiproduct)
+    system = template.format(reaction=reaction, key=key, product=product, cofeed=cofeed or 'none', scope=scope)
     text_fn = None
     if trim:
         import md_trim
@@ -286,11 +289,11 @@ def extract_papers(h, reaction, key, product, cofeed, scope, trim=False):
                       for f in chosen if (md.parent / (md.stem + '_figs') / f['file']).exists()]
             # cache key: fixed prompt template + reaction species, not the agent's free-text reaction/scope wording, which
             # differs between builds (ch4_v34_t5 shared 5 papers with t4 and got 0 hits, 2026-11-15)
-            stable = [chain.EXTRACT_PROMPT, key.strip(), product.strip(), (cofeed or 'none').strip()]
+            stable = [template, key.strip(), product.strip(), (cofeed or 'none').strip()]
             full = md.read_text(encoding='utf-8')
-            keys = [json.dumps([stable, chain.SCHEMA, text_fn(full) if text_fn else full, images, 'medium'], sort_keys=True)]
+            keys = [json.dumps([stable, schema, text_fn(full) if text_fn else full, images, 'medium'], sort_keys=True)]
             if text_fn:
-                keys.append(json.dumps([stable, chain.SCHEMA, full, images, 'medium'], sort_keys=True))
+                keys.append(json.dumps([stable, schema, full, images, 'medium'], sort_keys=True))
             path = cache.path(pdf, keys[0], h.extract_model)
             paths[md.stem] = path
             data = next((d for d in (cache.get(cache.path(pdf, k, h.extract_model)) for k in keys) if d is not None), None)
@@ -305,7 +308,7 @@ def extract_papers(h, reaction, key, product, cofeed, scope, trim=False):
     if pending:
         rows = chain.extract(h.ws, lambda: h.extract_router.client, h.extract_model, reaction, key, product, cofeed, scope,
                              stems=pending, workers=min(h.extract_workers, 8), usage_csv=h.ws / 'token_usage_extract.csv',
-                             text_fn=text_fn)
+                             text_fn=text_fn, **({'multiproduct': True} if multiproduct else {}))
     for row in rows:
         if 'prompt_tokens' in row:
             h.tok['extract_in'] += row['prompt_tokens']

@@ -172,6 +172,9 @@ if MODULES:
                          'o2_minus_LOC_pct':'vol % O2','fuel_over_LFL':'dimensionless'},
         'air_separation': {'power_GJ_per_t':'GJ/t electricity','o2_t_per_t':'t/t'},
         'cooled_multitubular': {'area_m2':'m2','n_tubes':'count','heat_removed_GJ_per_h':'GJ/h'},
+        'mean_activity': {'mean_activity':'fraction','end_activity':'fraction','half_life_h':'h'},
+        'swing_beds': {'beds':'count','on_stream_fraction':'fraction'},
+        'coke_burn': {'heat_GJ_per_t':'GJ/t','air_t_per_t':'t/t','co2_t_per_t':'t/t','o2_t_per_t':'t/t'},
     }
     _input_units = dict(stream='kmol/t species mapping',feed='kmol/t (reactors with rate laws: kmol/h)',T='K',P='bar absolute',
                         reference_T='K',bracket='K pair',rate_fn='callable: flows kmol/h, T K, P bar -> rates kmol/m3/h',
@@ -183,7 +186,9 @@ if MODULES:
                         purchased_equipment_usd='mapping of purchase costs USD, common declared cost_year',
                         feed_mol_frac='species mole fractions summing to 1',P_bar='bar absolute',o2_t_per_t='t O2 per t product',
                         specific_power_kWh_per_t='kWh per t O2 (cited)',purity_mol_frac='mol fraction',
-                        duty_GJ_per_h='GJ/h',U_W_m2K='W/m2/K (cited)',tube_d_m='m',tube_L_m='m')
+                        duty_GJ_per_h='GJ/h',U_W_m2K='W/m2/K (cited)',tube_d_m='m',tube_L_m='m',
+                        kd_per_h='1/h',t_cycle_h='h',order='dimensionless',t_regen_h='h',t_switch_h='h',
+                        coke_t_per_t='t coke per t product',H_mass_frac='mass fraction',excess_air='fraction')
     for name in UO2_FUNCTIONS:
         fn = getattr(importlib.import_module('unitops'),name)
         doc = inspect.getdoc(fn)

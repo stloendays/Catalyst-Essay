@@ -1,13 +1,14 @@
 """A36 offline checks: species data, prices and the reaction registry for ODHE, OCM, propylene oxidation and glycerol
 dehydration."""
 import json
+import math
 from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
 
 HERE = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(HERE), str(HERE / "holdout")]
+sys.path[:0] = [str(HERE), str(HERE / "holdout"), str(HERE.parent)]   # HERE.parent holds chain.py
 import physics_gate as pg  # noqa: E402
 import unitops  # noqa: E402
 import unitops_equipment as ue  # noqa: E402
@@ -259,6 +260,102 @@ class Oxidation(unittest.TestCase):
         both["physics"]["boundary"]["in_t_per_t"].pop("O2")
         both["physics"]["units"][0]["power_GJ_per_t"] = 0
         self.assertEqual(len(a36.check(both)["oxygen_supply"]), 1)
+
+
+class MultiProductDeactivation(unittest.TestCase):
+    """A36.2 multi-product selectivity and deactivation / regeneration."""
+
+    def extracted_record(self, **extra):
+        import chain
+        nil = {"value": None, "unit": None, "qualifier": "missing"}
+        num = lambda v, u: {"value": v, "unit": u, "qualifier": "="}   # noqa: E731
+        x = {k: nil for k, v in chain.FIELDS_MP.items() if v is chain.NUM}
+        x.update(entry_label="e", catalyst_name="HY(3.5)", components=[], feed_composition=None,
+                 space_velocity_basis="unknown", product_rate_basis="per_g_catalyst", data_source_type="table",
+                 location="Table 3", page=5, temperature=num(325, "C"), pressure=num(1, "bar"),
+                 key_reactant_fraction=num(0.05, "mol/mol"), key_conversion=num(60, "%"),
+                 product_selectivity=num(40, "%"), product_rate=num(0.5, "g/g/h"),
+                 byproduct_selectivities=[{"species": "acetaldehyde", "selectivity": num(21.6, "%")},
+                                          {"species": "Coke", "selectivity": num(20, "%")}],
+                 selectivity_basis="carbon", deactivation_constant=num(5.659e-2, "min-1"), deactivation_order=1)
+        x.update(extra)
+        return x
+
+    def test_extraction_profile_and_normalise(self):
+        import chain
+        import tempfile
+        self.assertEqual(chain.profile(False), (chain.EXTRACT_PROMPT, chain.SCHEMA), "A36 cache keys unchanged")
+        self.assertIn("byproduct_selectivities", chain.SCHEMA_MP["properties"]["records"]["items"]["required"])
+        ws = Path(tempfile.mkdtemp())
+        (ws / "extracted").mkdir()
+        (ws / "extracted" / "p1.json").write_text(json.dumps({"records": [self.extracted_record()], "notes": ""}))
+        cfg = {"stoich": {"key": "HOCH2CHOHCH2OH", "product": "CH2CHCHO", "product_per_key": 1.0},
+               "species": {"HOCH2CHOHCH2OH": {"MW": 92.09}, "CH2CHCHO": {"MW": 56.06}},
+               "lab_feed": {"default_y_key": None, "default_ratio": {}}, "multiproduct": True}
+        rows, _ = chain.normalise(ws, cfg)
+        r = rows[0]
+        self.assertEqual(json.loads(r["S_by"]), {"CH3CHO": 0.216, "coke": 0.2})
+        self.assertAlmostEqual(r["kd_h"], 5.659e-2 * 60)
+        self.assertAlmostEqual(r["t_cycle_h"] * 60, 1.862, places=2)           # 10 % activity loss in ~1.9 min
+        self.assertTrue(r["kd_printed"])
+
+    def test_activity_functions(self):
+        self.assertAlmostEqual(ue.mean_activity(5.659e-2 * 60, 0.5)["half_life_h"] * 60, 12.25, places=1)  # HY(3.5)
+        self.assertAlmostEqual(ue.mean_activity(2.585e-3 * 60, 2.0, 0.25)["half_life_h"] * 60, 209.1, places=0)  # HY(60)
+        self.assertEqual(ue.swing_beds(0.25, 0.5)["beds"], 3)
+        burn = ue.coke_burn(0.05, H_mass_frac=0.08)
+        self.assertAlmostEqual(burn["heat_GJ_per_t"], 0.046 * 32.8 + 0.004 * 120.0)
+
+    def model(self, split=True, decay=True):
+        def plant_cost(rec):
+            sby = rec.get("S_by") or {}
+            co = sby.get("CO", 0.1) if split else 0.15
+            c2 = sby.get("C2H6", 0.2) if split else 0.15
+            act = math.exp(-float(rec.get("kd_h") or 0) * 10) if decay else 1.0
+            return dict(cost_usd_per_t=500 / rec["S"] + 100 * co + 50 * c2 + 20 / act,
+                        physics=dict(reactor=dict(outlet_kmol_per_t={"C2H4": 36.0, "CO": 100 * co, "C2H6": 100 * c2})))
+        return SimpleNamespace(plant_cost=plant_cost, REACTION={"nu": {"CH4": -2, "O2": -1, "C2H4": 1, "H2O": 2}})
+
+    def test_checks(self):
+        import math as _m  # noqa: F401
+        import a362
+        self.assertTrue(a362.on(SimpleNamespace(amendment="A36.2")) and not a362.on(SimpleNamespace(amendment="A36.1")))
+        rec = dict(paper="p", idx=1, S=0.5, S_by={"CO": 0.1, "C2H6": 0.3}, selectivity_basis="carbon", kd_h=0.01,
+                   t_cycle_h=10.0)
+        bad = dict(rec, idx=2, S_by={"CO": 0.4, "C2H6": 0.3})
+        self.assertEqual(len(a362.closure_failures([rec, bad])), 1)
+        for split, n in ((True, 0), (False, 1)):
+            m = self.model(split)
+            ref = dict(record=rec, cost_usd_per_t=m.plant_cost(rec)["cost_usd_per_t"])
+            self.assertEqual(len(a362.outlet_failures(m, ref, [rec])), n)
+        for decay, n in ((True, 0), (False, 1)):
+            m = self.model(decay=decay)
+            ref = dict(record=rec, cost_usd_per_t=m.plant_cost(rec)["cost_usd_per_t"])
+            self.assertEqual(len(a362.stability_failures(m, ref, [rec])), n)
+        phys = dict(boundary=dict(out_t_per_t={"C2H4": 1.0, "CO": 0.4, "C2H6": 0.2, "H2O": 1.3, "CO2": 0.5}),
+                    reactor={}, units=[])                                       # CO2 defaults to vented
+        ref = dict(physics=phys)
+        self.assertEqual(len(a362.fate_failures(ref, self.model().REACTION)), 2)
+        phys["boundary"]["byproduct_fate"] = {"CO": "burned", "C2H6": "sold"}
+        self.assertEqual(len(a362.fate_failures(ref, self.model().REACTION)), 1)
+        phys["boundary"]["byproduct_price"] = {"C2H6": {"usd_per_t": 141.4, "source": "https://example.org/x"}}
+        self.assertEqual(a362.fate_failures(ref, self.model().REACTION), [])
+        self.assertEqual(len(a362.regeneration_failures(ref, [rec])), 1)
+        phys["reactor"]["regeneration"] = {"type": "swing_fixed_bed", "t_cycle_h": 0.25}
+        self.assertEqual(len(a362.regeneration_failures(ref, [rec])), 1)
+        phys["units"] = [{"name": "R-regen", "type": "regenerator"}]
+        self.assertEqual(a362.regeneration_failures(ref, [rec]), [])
+        out = a362.check(None, self.model(), dict(record=rec, cost_usd_per_t=1.0, physics=phys), [rec], ("stability",))
+        self.assertNotIn("regeneration", out)
+        self.assertEqual(a362.check(None, self.model(), dict(physics={}), [dict(paper="q", idx=0, S=0.9)])["byproduct_fate"], [])
+
+    def test_disabled_stability_covers_kd(self):
+        import a22
+        self.assertEqual(a22.DISABLEABLE["stability"], ("t_cycle_h", "kd_h"))
+        m = self.model(decay=True)
+        rec = dict(S=0.5, S_by={}, kd_h=0.05, t_cycle_h=None)
+        ref = dict(record=rec, cost_usd_per_t=m.plant_cost(rec)["cost_usd_per_t"])
+        self.assertEqual(len(a22.disabled_failures(m, ref, ("stability",))), 1)
 
 
 if __name__ == "__main__":

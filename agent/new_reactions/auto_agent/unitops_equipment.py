@@ -738,8 +738,46 @@ def cooled_multitubular(duty_GJ_per_h, T_reaction_K, T_coolant_K, U_W_m2K, tube_
                    heat_removed_GJ_per_h=duty_GJ_per_h, coolant="molten salt" if T_coolant_K > 600 else "boiling water",
                    T_reaction_K=T_reaction_K, T_coolant_K=T_coolant_K)
 
+
+# ------------------------------------------------------------------ A36.2 deactivation and regeneration
+def mean_activity(kd_per_h, t_cycle_h, order=1.0):
+    """Cycle-mean activity under Levenspiel decay, a = exp(-kd t) (order 1) or a = [1 + (d-1) kd t]^(-1/(d-1))
+    (Levenspiel, Chemical Reaction Engineering 3rd ed., Ch. 21); pass it to catalyst_inventory(deactivation=...)."""
+    _positive(kd_per_h=kd_per_h, t_cycle_h=t_cycle_h, order=order)
+    n = 400
+    acts = []
+    for i in range(n + 1):
+        t = t_cycle_h * i / n
+        acts.append(math.exp(-kd_per_h * t) if abs(order - 1) < 1e-9 else (1 + (order - 1) * kd_per_h * t) ** (-1 / (order - 1)))
+    mean = (sum(acts) - 0.5 * (acts[0] + acts[-1])) / n
+    half = (math.log(2) / kd_per_h if abs(order - 1) < 1e-9 else (2 ** (order - 1) - 1) / ((order - 1) * kd_per_h))
+    return _result("mean_activity", mean_activity=mean, end_activity=acts[-1], half_life_h=half, kd_per_h=kd_per_h,
+                   order=order, t_cycle_h=t_cycle_h)
+
+
+def swing_beds(t_cycle_h, t_regen_h, t_switch_h=0.0):
+    """Fixed beds that alternate reaction and regeneration: beds needed so one is always on stream, and the installed
+    catalyst factor (beds on stream / beds installed)."""
+    _positive(t_cycle_h=t_cycle_h, t_regen_h=t_regen_h)
+    beds = 1 + math.ceil((t_regen_h + t_switch_h) / t_cycle_h)
+    return _result("swing_beds", "reactor", beds=max(2, beds), on_stream_fraction=1 / max(2, beds),
+                   t_cycle_h=t_cycle_h, t_regen_h=t_regen_h)
+
+
+def coke_burn(coke_t_per_t, H_mass_frac=0.08, excess_air=0.2):
+    """Burning coke (C with H_mass_frac hydrogen) off the catalyst: heat released (LHV of C 32.8 and H2 120 MJ/kg),
+    air needed and CO2 formed per t product. The heat is internal fuel of the regenerator (or must be removed)."""
+    _positive(coke_t_per_t=coke_t_per_t)
+    if not 0 <= H_mass_frac < 0.2:
+        raise ValueError("coke hydrogen mass fraction 0-0.2")
+    c, h = coke_t_per_t * (1 - H_mass_frac), coke_t_per_t * H_mass_frac
+    o2 = c / 12.011 * 31.998 + h / 2.016 * 0.5 * 31.998
+    return _result("coke_burn", "other", heat_GJ_per_t=c * 32.8 + h * 120.0, o2_t_per_t=o2,
+                   air_t_per_t=o2 / 0.2314 * (1 + excess_air), co2_t_per_t=c / 12.011 * 44.009,
+                   h2o_t_per_t=h / 2.016 * 18.015)
+
 UO2_FUNCTIONS = ('cp_mix enthalpy_stream antoine_psat vapor_pressure flash_pt dew_point water_knockout '
  'equilibrium_reactor adiabatic_temperature_rise staged_cooled_reactor pfr_isothermal cstr '
  'catalyst_inventory ergun_pressure_drop membrane_two_component psa_energy absorber_kremser stripper_heat '
  'distillation_fug heat_exchanger problem_table steam_generation turton_cost cepci lang_factor_total '
- 'flammability air_separation cooled_multitubular').split()
+ 'flammability air_separation cooled_multitubular mean_activity swing_beds coke_burn').split()

@@ -8,7 +8,8 @@ import reactions  # noqa: E402
 
 
 class Campaign(run_a36_campaign.Campaign):
-    run_tag = "a36n"
+    version = "A36.2"          # the release the new-reaction series runs on (A36.1 oxidation, A36.2 by-products and decay)
+    run_tag = "a362n"
     order = reactions.keys("test", "new")
     registration = "PREREG_A36_NEW4.json"
     shared_within_reaction = "Literature discovery and screening only, with fresh build contexts."

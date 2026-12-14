@@ -57,6 +57,16 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["records
           "properties": {"records": {"type": "array", "items": {"type": "object", "additionalProperties": False,
                                                                "required": list(FIELDS), "properties": FIELDS}},
                          "notes": {"type": "string"}}}
+# A36.2 multi-product and deactivation fields (extract(..., multiproduct=True)); the A36 and earlier schema is unchanged.
+BYPRODUCT = {"type": "object", "additionalProperties": False, "required": ["species", "selectivity"],
+             "properties": {"species": {"type": "string"}, "selectivity": NUM}}
+FIELDS_MP = dict(FIELDS, byproduct_selectivities={"type": "array", "items": BYPRODUCT},
+                 selectivity_basis={"type": "string", "enum": ["carbon", "molar", "mass", "unknown"]},
+                 deactivation_constant=NUM, deactivation_order={"type": ["number", "null"]})
+SCHEMA_MP = {"type": "object", "additionalProperties": False, "required": ["records", "notes"],
+             "properties": {"records": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                                                  "required": list(FIELDS_MP), "properties": FIELDS_MP}},
+                            "notes": {"type": "string"}}}
 PERF = ("conversion", "selectivity", "yield", "rate", "activity", "stability", "time on stream", "performance",
         "productivity", "space-time", "tof")
 
@@ -73,20 +83,75 @@ One record per catalyst x reaction-condition entry measured in THIS paper (each 
 - Never compute or guess; a wrong number is worse than a null."""
 
 
+EXTRACT_PROMPT_MP = EXTRACT_PROMPT + """
+- byproduct_selectivities: every other product with its printed selectivity, one entry per species. species as a
+  formula: CO, CO2, CH4, C2H4, C2H6, C3H6, C3H8, H2; oxygenates as structural formulas CH3CHO (acetaldehyde), HCHO
+  (formaldehyde), CH3COOH (acetic acid), CH2CHCHO (acrolein), CH2CHCOOH (acrylic acid), CH3COCH2OH (hydroxyacetone),
+  CH3COCH3 (acetone), CH2CHCH2OH (allyl alcohol), CH3CH2CHO (propanal); 'coke' for carbon deposits or the missing
+  carbon the paper attributes to coke; 'other' when unidentified. selectivity_basis: carbon, molar or mass as the paper
+  defines it, 'unknown' if not stated.
+- deactivation_constant: a deactivation rate constant printed by the paper (with its unit, e.g. min^-1 or h^-1) and
+  deactivation_order its order; null when the paper gives none (do not derive one from conversion decay)."""
+
+
+def profile(multiproduct=False):
+    """(prompt template, schema) of the extraction; A36.2 adds by-products and printed deactivation constants."""
+    return (EXTRACT_PROMPT_MP, SCHEMA_MP) if multiproduct else (EXTRACT_PROMPT, SCHEMA)
+
+
+SPECIES_ALIASES = {"acetaldehyde": "CH3CHO", "formaldehyde": "HCHO", "acetic acid": "CH3COOH", "acrolein": "CH2CHCHO",
+                   "acrylic acid": "CH2CHCOOH", "hydroxyacetone": "CH3COCH2OH", "acetol": "CH3COCH2OH",
+                   "acetone": "CH3COCH3", "allyl alcohol": "CH2CHCH2OH", "propanal": "CH3CH2CHO",
+                   "propionaldehyde": "CH3CH2CHO", "C3H4O": "CH2CHCHO", "C2H4O2": "CH3COOH", "C3H4O2": "CH2CHCOOH",
+                   "C3H6O2": "CH3COCH2OH", "carbon": "coke", "coke": "coke", "other": "other", "others": "other"}
+
+
+def byproducts(x):
+    """{species: selectivity fraction} from an A36.2 extracted record (empty when absent)."""
+    out = {}
+    for b in x.get("byproduct_selectivities") or []:
+        v = nz.frac(b.get("selectivity") or {})
+        if v is None:
+            continue
+        name = (b.get("species") or "").strip()
+        key = SPECIES_ALIASES.get(name, SPECIES_ALIASES.get(name.lower(), name))
+        out[key] = round(out.get(key, 0.0) + v, 6)
+    return out
+
+
+def printed_deactivation(x):
+    """(kd per h, order) from a printed deactivation constant, or (None, None)."""
+    kd = nz.num(x.get("deactivation_constant") or {})
+    unit = ((x.get("deactivation_constant") or {}).get("unit") or "").lower().replace(" ", "")
+    if not kd or kd <= 0:
+        return None, None
+    per = 60.0 if "min" in unit else 3600.0 if re.search(r"(^|[^a-z])s(-1|\^-1|⁻¹)|sec", unit) else 1.0
+    order = x.get("deactivation_order")
+    return kd * per, (float(order) if isinstance(order, (int, float)) and order > 0 else 1.0)
+
+
+def t10_from_kd(kd_h, order):
+    """Hours to lose 10 % activity under Levenspiel decay a = exp(-kd t) (order 1) or [1+(d-1)kd t]^(-1/(d-1))."""
+    if abs(order - 1.0) < 1e-9:
+        return -math.log(0.9) / kd_h
+    return (0.9 ** (-(order - 1.0)) - 1.0) / ((order - 1.0) * kd_h)
+
+
 def slug(s):
     return re.sub(r"[^A-Za-z0-9]+", "_", s)[:60]
 
 
 # ------------------------------------------------------------------ extraction
 def extract(ws, client_factory, model, reaction, key, product, cofeed, scope, stems=None, workers=6,
-            usage_csv=None, effort="medium", text_fn=None):
+            usage_csv=None, effort="medium", text_fn=None, multiproduct=False):
     """Extract every ocr/<stem>.md of the workspace not yet in extracted/ (or the given stems), in parallel. text_fn, when
     given, maps the parse text to the text sent (A21: md_trim drops the reference list and back matter)."""
     ocr = Path(ws) / "ocr"
     out = Path(ws) / "extracted"
     out.mkdir(exist_ok=True)
     mds = [p for p in sorted(ocr.glob("*.md")) if (stems is None or p.stem in stems) and not (out / f"{p.stem}.json").exists()]
-    system = EXTRACT_PROMPT.format(reaction=reaction, key=key, product=product, cofeed=cofeed or "none", scope=scope)
+    template, schema = profile(multiproduct)
+    system = template.format(reaction=reaction, key=key, product=product, cofeed=cofeed or "none", scope=scope)
 
     def one(md):
         figs = json.loads((md.parent / (md.stem + "_figs.json")).read_text(encoding="utf-8"))
@@ -105,7 +170,7 @@ def extract(ws, client_factory, model, reaction, key, product, cofeed, scope, st
             try:
                 pieces, final = [], None
                 for ev in client.responses.create(model=model, instructions=system, input=[{"role": "user", "content": content}],
-                                                  text={"format": {"type": "json_schema", "name": "records", "strict": True, "schema": SCHEMA}},
+                                                  text={"format": {"type": "json_schema", "name": "records", "strict": True, "schema": schema}},
                                                   reasoning={"effort": effort}, store=False, stream=True):
                     if ev.type == "response.output_text.delta":
                         pieces.append(ev.delta)
@@ -279,6 +344,10 @@ def normalise(ws, cfg):
             if X0 and Xf and td and 0 < Xf < 1 and 0 < X0 < 1:
                 kd = max((math.log((1 - Xf) / Xf) - math.log((1 - X0) / X0)) / td, 1e-6)
                 tcyc = (math.log((1 - 0.9 * X0) / (0.9 * X0)) - math.log((1 - X0) / X0)) / kd
+            if cfg.get("multiproduct"):                 # A36.2: a printed deactivation constant takes precedence
+                kd_p, order_p = printed_deactivation(x)
+                if kd_p:
+                    kd, tcyc = kd_p, t10_from_kd(kd_p, order_p)
             ok = bool(T and X and S and r and 0 < X <= 1 and 0 < S <= 1)
             if X and X > 1:
                 gates["conversion > 1"] += 1
@@ -290,6 +359,10 @@ def normalise(ws, cfg):
                              sv=f"{nz.num(x['space_velocity'])} {x['space_velocity'].get('unit') or ''}".strip(), usable=ok,
                              **({"S_src": s_src} if cfg["stoich"].get("S_default") is not None else {}),
                              **({"corrected": ";".join(done)} if fixes is not None else {})))
+            if cfg.get("multiproduct"):
+                kd_p, order_p = printed_deactivation(x)
+                rows[-1].update(S_by=json.dumps(byproducts(x)), selectivity_basis=x.get("selectivity_basis") or "unknown",
+                                kd_order=order_p if kd_p else None, kd_printed=bool(kd_p))
             if cfg.get("comparison_context"):
                 rows[-1].update(lab_pressure_reported=bool(reported_pressure and reported_pressure > 0),
                                 sv_basis=x.get("space_velocity_basis"), time_on_stream_h=comparison_age_hours(x.get("time_on_stream")))

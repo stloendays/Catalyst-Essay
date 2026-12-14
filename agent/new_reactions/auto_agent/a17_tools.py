@@ -24,7 +24,9 @@ LIBRARIES = ("unitops.py", "unitops_equipment.py", "physics_gate.py", "mkm_solve
 # the gate's own checks are run by check_model; the card lists the helpers a model calls
 CARD_SKIP = {"check_flowsheet", "check_physics", "ledger_checks", "design_checks",
              # A36.1: oxidation-only functions, named in the A36.1 prompt (lookup_api gives the documentation)
-             "flammability", "air_separation", "cooled_multitubular"}
+             "flammability", "air_separation", "cooled_multitubular",
+             # A36.2: deactivation and regeneration functions, named in the A36.2 prompt
+             "mean_activity", "swing_beds", "coke_burn"}
 
 PROMPT = """
 A17 tools (use them to keep the conversation short):

@@ -84,7 +84,7 @@ def nodes():
 
 def test_registry():
     # 16 legacy capabilities +25 UO-2.0 methods +1 IDAES check +1 reactor heat allocation.
-    assert len(registry.MODULES) == 46   # A36.1: flammability, air_separation, cooled_multitubular
+    assert len(registry.MODULES) == 49   # A36.1 flammability/air_separation/cooled_multitubular, A36.2 mean_activity/swing_beds/coke_burn
     for mid in registry.MODULES:
         assert callable(registry.resolve(mid))
         e = registry.describe_module(mid)

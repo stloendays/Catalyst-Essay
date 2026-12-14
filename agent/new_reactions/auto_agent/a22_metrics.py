@@ -50,10 +50,14 @@ DEFINITIONS = {
                                    "conditions, stability, metal); the parts add up to the difference"}
 
 
+# A36.2: fields that travel with a group when a property is swapped (absent from older records)
+GROUP_EXTRA = {"selectivity": ("S_by",), "stability": ("kd_h", "kd_order")}
+
+
 def _swap(base, rec, groups):
     x = dict(base)
     for g in groups:
-        for k in GROUPS[g]:
+        for k in GROUPS[g] + GROUP_EXTRA.get(g, ()):
             if k in rec:
                 x[k] = rec[k]
     return x

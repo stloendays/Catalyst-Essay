@@ -92,10 +92,10 @@ def _json(p, default=None):
 # ------------------------------------------------------------------ task card
 # A36 (user 2026-12-14): a reaction can switch off catalyst property groups it does not need. The task card lists them
 # under disabled_properties; the analysis skips them and plant_cost must not depend on their record fields.
-DISABLEABLE = {"activity": ("r",), "stability": ("t_cycle_h",), "metal": ("components",)}
+DISABLEABLE = {"activity": ("r",), "stability": ("t_cycle_h", "kd_h"), "metal": ("components",)}
 DISABLED_TEXT = {"activity": "catalyst activity (the measured rate r): size the reactor from the design residence time "
                              "or space velocity, not from each record's rate",
-                 "stability": "catalyst stability (t_cycle_h): no catalyst life or regeneration cycle per record",
+                 "stability": "catalyst stability (t_cycle_h, kd_h): no catalyst life or regeneration cycle per record",
                  "metal": "catalyst composition (components): no per-catalyst metal cost"}
 
 
@@ -109,11 +109,11 @@ def disabled(card):
 
 
 def _perturbed(rec, group):
-    field, = DISABLEABLE[group]
     x = dict(rec)
-    if group == "metal":
-        x[field] = []
-    else:
+    for field in DISABLEABLE[group]:
+        if group == "metal":
+            x[field] = []
+            continue
         try:
             x[field] = float(rec.get(field)) * 2 if rec.get(field) not in (None, "") else 1000.0
         except (TypeError, ValueError):
@@ -129,7 +129,7 @@ def disabled_failures(m, ref, groups):
     base = ref.get("cost_usd_per_t")
     fails = []
     for g in groups:
-        field, = DISABLEABLE[g]
+        field = "/".join(DISABLEABLE[g])
         try:
             c = m.plant_cost(_perturbed(rec, g))["cost_usd_per_t"]
         except Exception as e:  # noqa: BLE001
@@ -395,7 +395,7 @@ def transfer_failures(m, recs, ref):
             calls += 1
             try:
                 # stability apart: the probe compares activity only (same catalyst, no cycle time)
-                price = m.plant_cost(dict(r, t_cycle_h=None))
+                price = m.plant_cost(dict(r, t_cycle_h=None, **({"kd_h": None} if "kd_h" in r else {})))
                 cc = float(price["parts"].get("catalyst") or 0)
             except Exception:  # noqa: BLE001
                 continue
@@ -453,6 +453,7 @@ def ideal_plant(m, ref=None, candidates=None):
             continue
         x = dict(rec)
         x.update(r=float(x.get("r") or 1.0) * IDEAL_R, S=1.0, t_cycle_h=None)
+        x.update({k: v for k, v in (("kd_h", None), ("S_by", {})) if k in x})   # A36.2: no decay, no by-products
         try:
             out = m.plant_cost(x)
             if getattr(m, "_a25_accounting", False):
@@ -468,7 +469,8 @@ def ideal_plant(m, ref=None, candidates=None):
 
 def ideal_candidates(m, df, n=20):
     """The n cheapest records not near equilibrium, as plant_cost inputs (for ideal_plant)."""
-    keep = ("paper", "idx", "catalyst", "T_K", "P_bar", "X", "S", "r", "y_key", "y_cofeed", "t_cycle_h", "components")
+    keep = ("paper", "idx", "catalyst", "T_K", "P_bar", "X", "S", "r", "y_key", "y_cofeed", "t_cycle_h", "components",
+            "S_by", "kd_h", "kd_order")
     rows = df.sort_values("cost").to_dict("records")
     out = []
     for r in rows:

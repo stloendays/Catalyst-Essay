@@ -604,6 +604,9 @@ class Run(DBMixin, FullMixin, LeanMixin, BuildMixin):
             import a36
             if a36.on(self):                       # A36.1: oxidation reactors (flammability, heat removal, O2)
                 instructions += a36.PROMPT
+            import a362
+            if a362.on(self):                      # A36.2: by-products, deactivation and regeneration
+                instructions += a362.PROMPT
             from build_mode import a20_on
             if a20_on(self):                       # A20: fixed review, grading by cost impact
                 import a20

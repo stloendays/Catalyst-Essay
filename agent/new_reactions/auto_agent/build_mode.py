@@ -722,6 +722,9 @@ class BuildMixin:
             cfg["comparison_context"] = True
         if getattr(self, "amendment", "") >= a27.DECISION_VERSION:
             cfg["refine_conditions"] = True
+        import a362
+        if a362.on(self):                      # A36.2: by-product selectivities and printed deactivation constants
+            cfg["multiproduct"] = True
         return cfg
 
     def b_estimate_impact(self, id, cost_change_expression, energy_change_expression, explanation):
@@ -837,6 +840,9 @@ class BuildMixin:
                 if "mass_contact_g_min_ml" in r:
                     for field in ("mass_contact_g_min_ml", "flow_volume_basis", "extracted_pressure_bar", "total_pressure_evidence"):
                         recs[-1][field] = r[field]
+                if "S_by" in r:                # A36.2: by-product selectivities, printed deactivation
+                    recs[-1].update(S_by=json.loads(r["S_by"] or "{}"), selectivity_basis=r.get("selectivity_basis"),
+                                    kd_h=r.get("kd_h"), kd_order=r.get("kd_order"))
         return recs
 
     def b_check_model(self):
@@ -1198,6 +1204,14 @@ class BuildMixin:
                 fails.update(a36.check(ref))
             except Exception as e:  # noqa: BLE001
                 fails["a36"] = [f"A36.1 oxidation checks could not run: {type(e).__name__}: {str(e)[:200]}"]
+        import a362
+        if a362.on(self):                             # A36.2: by-products, deactivation and regeneration
+            try:
+                import a22
+                off = a22.disabled(a22._json(self.ws / a22.CARD_FILE))
+                fails.update(a362.check(self, m, ref, recs, off))
+            except Exception as e:  # noqa: BLE001
+                fails["a362"] = [f"A36.2 checks could not run: {type(e).__name__}: {str(e)[:200]}"]
         res = dict(passed=not any(fails.values()), records_tested=len(recs),
                    failures={k: v[:5] + ([f"... {len(v) - 5} more"] if len(v) > 5 else []) for k, v in fails.items() if v},
                    reference=dict(name=ref.get("name"), cost=ref.get("cost_usd_per_t"), parts=ref.get("parts"), operating=ref.get("operating")))

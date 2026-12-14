@@ -21,7 +21,8 @@ import development_gate
 
 VERSION = "A34"
 FEED_FLOOR = 0.9
-RECORD_CONTRACT = ("T_K", "P_bar", "X", "S", "r", "y_key", "y_cofeed", "components", "t_cycle_h", "catalyst")
+RECORD_CONTRACT = ("T_K", "P_bar", "X", "S", "r", "y_key", "y_cofeed", "components", "t_cycle_h", "catalyst",
+                   "S_by", "kd_h", "kd_order")      # A36.2: by-product selectivities and printed deactivation (or None)
 PORTABILITY_SAMPLE = 8
 # species -> prices.json item
 import fresh_feed

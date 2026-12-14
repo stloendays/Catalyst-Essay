@@ -225,9 +225,17 @@ class Campaign:
             self.frozen = read(file)
             self.verify_freeze()
             return
+        # A36 fix: load the gate from the build snapshot by path. A plain import returned the module already imported
+        # from the repository checkout, whose digest covers the full holdout files rather than the snapshot's
+        # identifier-only copies, and refused development builds that had passed (a36, 2026-12-14).
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(f"snapshot_gate_{self.ref[:10]}", self.runtime / "development_gate.py")
+        gate = importlib.util.module_from_spec(spec)
         sys.path.insert(0, str(self.runtime))
-        import development_gate as gate
-        sys.path.pop(0)
+        try:
+            spec.loader.exec_module(gate)
+        finally:
+            sys.path.pop(0)
         harness = gate.harness_digest()
         gate.require(RUNS, self.version, harness)
         evidence = {rx: self.state["slots"][base] for rx, base in self.dev_names.items()}

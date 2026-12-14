@@ -318,5 +318,5 @@ from unitops_equipment import (  # noqa: E402,F401
     ergun_pressure_drop, membrane_two_component, psa_energy, absorber_kremser,
     stripper_heat, distillation_fug, heat_exchanger, problem_table,
     steam_generation, turton_cost, cepci, lang_factor_total,
-    flammability, air_separation, cooled_multitubular,
+    flammability, air_separation, cooled_multitubular, mean_activity, swing_beds, coke_burn,
 )

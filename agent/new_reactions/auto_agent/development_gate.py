@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 A276 = "A27.6"
-VERSION = "A36.1"
+VERSION = "A36.2"
 import reactions
 BLIND = reactions.test_keys()          # A36: roles from reactions.json (test reactions need the development gate)
 DEVELOPMENT = reactions.development()  # {key: atomic}
